@@ -27,6 +27,7 @@ idf_component_register(
         "release_core.c"
         "capture_name.c"
         "count_table.c"
+        "focus_core.c"       # manual-focus sharpness score, pure, unit-tested in test/host
     INCLUDE_DIRS "."
     EMBED_TXTFILES
         "inat_roots.pem"   # pinned iNat root CAs (v2.64) — see inat.c

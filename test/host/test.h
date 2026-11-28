@@ -25,3 +25,4 @@ void test_release_core(void);
 void test_capture_name(void);
 void test_count_table(void);
 void test_best_core(void);
+void test_focus_core(void);
