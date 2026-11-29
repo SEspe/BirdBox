@@ -3784,12 +3784,76 @@ static esp_err_t h_capture(httpd_req_t *req)
     return ESP_OK;
 }
 
-/* GET /api/focus-crop?x=&y=&w=&h=[&json=1] — manual-focus aid (FSD §5, v3.81).
- * x,y,w,h are a box in per-mille (0..1000) of the frame, so the page needs no
- * sensor size. Grabs one frame, decodes it at full resolution, crops the box
- * with no resampling and returns it as JPEG; the sharpness score is in the
- * X-Focus-Score header. json=1 returns only {"score","w","h"} for a cheap live
- * meter. Nothing is written to the SD card. */
+/* Largest frame or box kept in RAM for a focus crop (RGB888). */
+#define FOCUS_BOX_MAX_BYTES (4u * 1024u * 1024u)
+
+/* Full-frame decode of a box crop (FSD v3.84). Decodes the whole frame at native
+ * resolution and copies the box out, so it needs the frame to fit in
+ * FOCUS_BOX_MAX_BYTES. QSXGA frames do not fit and are refused (413). */
+static esp_err_t focus_box_decode(const uint8_t *jpeg, size_t len,
+                                  int xp, int yp, int wp, int hp,
+                                  uint8_t **crop_out, int *cw_out, int *ch_out)
+{
+    esp_jpeg_image_cfg_t cfg = {};
+    cfg.indata = (uint8_t *) jpeg; cfg.indata_size = len;
+    cfg.out_format = JPEG_IMAGE_FORMAT_RGB888;
+    esp_jpeg_image_output_t info = {};
+    if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK || !info.width || !info.height)
+        return ESP_FAIL;
+    int fw = info.width, fh = info.height;
+    size_t full = (size_t) fw * fh * 3;
+    if (full > FOCUS_BOX_MAX_BYTES) return ESP_ERR_NO_MEM;
+    uint8_t *rgb = (uint8_t *) heap_caps_malloc(full + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!rgb) return ESP_ERR_NO_MEM;
+    cfg.outbuf = rgb; cfg.outbuf_size = full + 16; cfg.out_scale = JPEG_IMAGE_SCALE_0;
+    esp_jpeg_image_output_t dec = {};
+    if (esp_jpeg_decode(&cfg, &dec) != ESP_OK) { free(rgb); return ESP_FAIL; }
+
+    focus_rect_t r = focus_rect_from_permille(xp, yp, wp, hp, fw, fh);
+    if (!focus_rect_clamp(&r, fw, fh)) { free(rgb); return ESP_ERR_INVALID_ARG; }
+    int cw = r.x1 - r.x0, ch = r.y1 - r.y0;
+    uint8_t *crop = (uint8_t *) heap_caps_malloc((size_t) cw * ch * 3,
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!crop) { free(rgb); return ESP_ERR_NO_MEM; }
+    for (int y = 0; y < ch; y++)
+        memcpy(crop + (size_t) y * cw * 3,
+               rgb + ((size_t) (r.y0 + y) * fw + r.x0) * 3, (size_t) cw * 3);
+    free(rgb);
+    *crop_out = crop; *cw_out = cw; *ch_out = ch;
+    return ESP_OK;
+}
+
+/* Whole-frame overview for the score-only snapshot (json=1 on the full frame).
+ * Decodes at the smallest scale that fits FOCUS_BOX_MAX_BYTES. */
+static esp_err_t focus_overview_decode(const uint8_t *jpeg, size_t len,
+                                       uint8_t **rgb_out, int *ow, int *oh)
+{
+    esp_jpeg_image_cfg_t cfg = {};
+    cfg.indata = (uint8_t *) jpeg; cfg.indata_size = len;
+    cfg.out_format = JPEG_IMAGE_FORMAT_RGB888;
+    esp_jpeg_image_output_t info = {};
+    if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK || !info.width || !info.height)
+        return ESP_FAIL;
+    int scale = 0, w = info.width, h = info.height;
+    while (scale < 3 && (size_t) w * h * 3 > FOCUS_BOX_MAX_BYTES) { w >>= 1; h >>= 1; scale++; }
+    if ((size_t) w * h * 3 > FOCUS_BOX_MAX_BYTES) return ESP_ERR_NO_MEM;
+    size_t sz = (size_t) w * h * 3;
+    uint8_t *rgb = (uint8_t *) heap_caps_malloc(sz + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!rgb) return ESP_ERR_NO_MEM;
+    cfg.outbuf = rgb; cfg.outbuf_size = sz + 16; cfg.out_scale = (esp_jpeg_image_scale_t) scale;
+    esp_jpeg_image_output_t dec = {};
+    if (esp_jpeg_decode(&cfg, &dec) != ESP_OK) { free(rgb); return ESP_FAIL; }
+    *rgb_out = rgb; *ow = dec.width; *oh = dec.height;
+    return ESP_OK;
+}
+
+/* GET /api/focus-crop?x=&y=&w=&h=[&json=1] — manual-focus aid (FSD §5, v3.81,
+ * revised v3.84). x,y,w,h are a box in per-mille (0..1000) of the frame, so the
+ * page needs no sensor size. The whole frame (0,0,1000,1000) without json is the
+ * camera's own JPEG, sent unchanged, so the snapshot is as fast as a capture. A
+ * box is decoded at native resolution and returned as JPEG (quality 90) with the
+ * sharpness score in X-Focus-Score; json=1 returns only {"score","w","h"} for a
+ * live meter. Nothing is written to the SD card. */
 static esp_err_t h_focus_crop(httpd_req_t *req)
 {
     char q[160] = {0}, v[16];
@@ -3818,70 +3882,62 @@ static esp_err_t h_focus_crop(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no frame");
         return ESP_OK;
     }
-    esp_jpeg_image_cfg_t cfg = {};
-    cfg.indata = fb->buf; cfg.indata_size = fb->len;
-    cfg.out_format = JPEG_IMAGE_FORMAT_RGB888;
-    esp_jpeg_image_output_t info = {};
-    if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK || !info.width || !info.height) {
+
+    bool whole = xp == 0 && yp == 0 && wp == 1000 && hp == 1000;
+    if (whole && !want_json) {           /* the snapshot: the camera's JPEG, unchanged */
+        httpd_resp_set_type(req, "image/jpeg");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        httpd_resp_send(req, (const char *) fb->buf, (ssize_t) fb->len);
         camera_return(fb);
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "bad frame");
         return ESP_OK;
     }
-    int fw = info.width, fh = info.height;
-    size_t rgb_sz = (size_t) fw * fh * 3;
-    uint8_t *rgb = (uint8_t *) heap_caps_malloc(rgb_sz + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!rgb) {
-        camera_return(fb);
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
+
+    /* Decode while the JPEG buffer is still ours, then give the frame back. */
+    uint8_t *img = NULL;
+    int iw = 0, ih = 0;
+    esp_err_t err = whole
+        ? focus_overview_decode(fb->buf, fb->len, &img, &iw, &ih)
+        : focus_box_decode(fb->buf, fb->len, xp, yp, wp, hp, &img, &iw, &ih);
+    camera_return(fb);
+    if (err == ESP_ERR_NO_MEM) {
+        httpd_resp_set_status(req, "413 Payload Too Large");
+        httpd_resp_sendstr(req, "{\"error\":\"frame too large to crop here: use HD, or select a smaller area\"}");
         return ESP_OK;
     }
-    cfg.outbuf = rgb; cfg.outbuf_size = rgb_sz + 16; cfg.out_scale = JPEG_IMAGE_SCALE_0;
-    esp_jpeg_image_output_t out = {};
-    esp_err_t derr = esp_jpeg_decode(&cfg, &out);
-    camera_return(fb);                       /* decoded: the JPEG buffer is free */
-    if (derr != ESP_OK) {
-        free(rgb);
+    if (err == ESP_ERR_INVALID_ARG) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "box too small");
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "decode failed");
         return ESP_OK;
     }
 
-    focus_rect_t r = focus_rect_from_permille(xp, yp, wp, hp, fw, fh);
-    if (!focus_rect_clamp(&r, fw, fh)) {
-        free(rgb);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "box too small");
-        return ESP_OK;
-    }
-    int rw = r.x1 - r.x0, rh = r.y1 - r.y0;
-    size_t crop_n = (size_t) rw * rh;
-    uint8_t *crop = (uint8_t *) heap_caps_malloc(crop_n * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    uint8_t *gray = (uint8_t *) heap_caps_malloc(crop_n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!crop || !gray) {
-        free(rgb); free(crop); free(gray);
+    size_t n = (size_t) iw * ih;
+    uint8_t *gray = (uint8_t *) heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!gray) {
+        free(img);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
         return ESP_OK;
     }
-    for (int y = 0; y < rh; y++)
-        memcpy(crop + (size_t) y * rw * 3,
-               rgb + ((size_t) (r.y0 + y) * fw + r.x0) * 3, (size_t) rw * 3);
-    free(rgb);
-    focus_rgb_to_gray(crop, crop_n, gray);
-    uint32_t score = focus_score_gray(gray, rw, rh);
+    focus_rgb_to_gray(img, n, gray);
+    uint32_t score = focus_score_gray(gray, iw, ih);
     free(gray);
 
     if (want_json) {
         char js[96];
-        snprintf(js, sizeof(js), "{\"score\":%u,\"w\":%d,\"h\":%d}", (unsigned) score, rw, rh);
+        snprintf(js, sizeof(js), "{\"score\":%u,\"w\":%d,\"h\":%d}", (unsigned) score, iw, ih);
         httpd_resp_set_type(req, "application/json");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         httpd_resp_sendstr(req, js);
-        free(crop);
+        free(img);
         return ESP_OK;
     }
 
     uint8_t *jb = NULL;
     size_t jl = 0;
-    bool ok = fmt2jpg(crop, crop_n * 3, rw, rh, PIXFORMAT_RGB888, 90, &jb, &jl);
-    free(crop);
+    bool ok = fmt2jpg(img, n * 3, iw, ih, PIXFORMAT_RGB888, 90, &jb, &jl);
+    free(img);
     if (!ok || !jb) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "encode failed");
         return ESP_OK;
