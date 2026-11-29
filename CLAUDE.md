@@ -33,7 +33,14 @@ the spec wrong, **rewrite that sentence**; do not append a qualifier explaining
 what it used to say.
 
 Commit-message convention (see `git log`): `Short imperative summary (A.B.C,
-FSD vX.Y)`. Version commits land directly on `master` (linear history).
+FSD vX.Y)`.
+
+**Changes land by pull request.** `master` is protected: every change goes on a
+branch, opens a PR, and merges only when the required checks pass (`Unit tests
+(host, gcc + ASan/UBSan)` and `Build BirdBox (ESP32-S3, primary)`). The version
+commit (code, `version.h`, FSD, changelog) belongs in the same PR. Admins can
+still push directly, but do not use that for functional changes. Merge with a
+fast-forward or squash so `master` stays linear.
 
 **Releasing: CI owns releases.** After the version commit is on `master`, push
 a tag: `git tag vA.B.C && git push origin vA.B.C`. The `release` job then runs
