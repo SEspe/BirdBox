@@ -1677,7 +1677,7 @@ ROT_OPTIONS
 "if(s.lastEvent)t+=' | last: <a href=\"'+s.lastEvent+'\">'+s.lastEvent.split('/').pop()+'</a>';"
 "if(s.species)t+=' ('+s.species+')';"
 "document.getElementById('sts').innerHTML=t;"
-"window.g_hot=(s.tempLevel===2);"
+"window.g_hot=(s.tempLevel===2);window.g_asleep=!!s.camAsleep;"
 "var tl=$g('tmpl');if(tl&&s.tempC>-100){var col=s.tempLevel===2?'#ff5050':(s.tempLevel===1?'#e0a030':'#9fb');"
 "tl.style.color=col;tl.textContent='chip '+s.tempC.toFixed(1)+' \\u00b0C'+(s.tempLevel===2?' - HOT: live stream paused':(s.tempLevel===1?' - warm':''));}"
 "$g('hip').textContent=s.ip;"
@@ -1811,9 +1811,10 @@ ROT_OPTIONS
 "var m=$g('livemsg');if(!m)return;m.classList.add('on');m.innerHTML='\\u23F3 connecting\\u2026';"
 "fetch('/api/status').then(r=>r.json()).then(function(s){var rb='<br><button onclick=\"liveRetry()\">Retry</button>';"
 "if(s.streamUsed>=s.streamMax)m.innerHTML='\\uD83D\\uDCF5 Live view busy<div class=lms>All '+s.streamMax+' stream slots are in use by other viewers. It will reconnect automatically when one frees.</div>'+rb;"
+"else if(s.camAsleep)m.innerHTML='\\uD83C\\uDF19 Night mode<div class=lms>The camera is asleep for the night. It wakes when it gets light.</div>'+rb;"
 "else m.innerHTML='\\u26A0\\uFE0F No video<div class=lms>Camera stream unavailable.</div>'+rb;"
 "}).catch(function(){m.innerHTML='\\u26A0\\uFE0F No connection to the device<br><button onclick=\"liveRetry()\">Retry</button>';});}"
-"function liveRetry(){if(window.g_hot)return;var lv=$g('live');if(!lv)return;liveArm();lv.src='/stream?t='+Date.now();}"
+"function liveRetry(){if(window.g_hot||window.g_asleep)return;var lv=$g('live');if(!lv)return;liveArm();lv.src='/stream?t='+Date.now();}"
 "function detApply(en){var b=$g('detBtn');if(b){b.dataset.on=en?'1':'0';"
 "b.innerHTML=en?'\\u23F8 Disable detection':'\\u25B6 Enable detection';"
 "b.classList.toggle('off',!en);}"
@@ -3270,6 +3271,12 @@ static void stream_task(void *arg)
 
 static esp_err_t h_stream(httpd_req_t *req)
 {
+    if (camera_asleep()) {                  /* night mode: the camera sleeps (v3.86) */
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"error\":\"night mode\"}");
+        return ESP_OK;
+    }
     if (!camera_available()) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_sendstr(req, "no camera detected");
@@ -5896,7 +5903,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"sdPresent\":%s,\"sdTotalMB\":%llu,\"sdFreeMB\":%llu,\"sdWriteOk\":%s,"
         "\"time\":\"%s\",\"clockSrc\":\"%s\","
         "\"motion\":%s,\"detect\":%s,\"quarantineS\":%u,"
-        "\"streamUsed\":%d,\"streamMax\":%d,\"tempC\":%.1f,\"tempLevel\":%d,"
+        "\"streamUsed\":%d,\"streamMax\":%d,\"tempC\":%.1f,\"tempLevel\":%d,\"camAsleep\":%s,"
         "\"events\":%lu,\"lastEvent\":\"%s\",\"species\":\"%s\",\"spConf\":%u,"
         "\"spLive\":%s,\"evStart\":%lu,\"clsSeq\":%lu,\"spFile\":\"%s\","
         "\"clsBusy\":%s,\"fastBird\":%s,\"cooldownS\":%u,"
@@ -5916,7 +5923,7 @@ static esp_err_t h_status(httpd_req_t *req)
         motion_detection_enabled() ? "true" : "false",
         (unsigned) motion_quarantine_remaining_s(),
         s_stream_clients, STREAM_MAX_CLIENTS,
-        tc_now, (int) tl_now,
+        tc_now, (int) tl_now, camera_asleep() ? "true" : "false",
         (unsigned long) capture_event_count(),
         capture_last_event_path(),
         classify_last_species()[0] ? species : "",
