@@ -155,6 +155,14 @@ esp_err_t camera_set_focus(uint8_t mode, uint16_t pos);
  * for the sensor to settle. */
 esp_err_t camera_focus_now(void);
 
+/* Exposure lock for the manual-focus aid (v3.83): true freezes the OV5640's
+ * exposure and gain (0x3503) so a focus sweep is not read as a light change.
+ * It lapses on its own after 60 s without camera_exposure_lock_touch(). OV5640
+ * only; ESP_ERR_NOT_SUPPORTED on the OV2640. */
+esp_err_t camera_exposure_lock(bool on);
+bool      camera_exposure_locked(void);
+void      camera_exposure_lock_touch(void);
+
 /* Focus state for the Debug card: true when the sensor last reported a
  * successful lock. Always false without AF. */
 bool camera_focus_locked(void);

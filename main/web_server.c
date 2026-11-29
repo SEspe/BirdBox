@@ -2847,14 +2847,15 @@ ROT_OPTIONS
 "fetch('/api/focus',{method:'POST'}).then(r=>r.text()).then(function(t){"
 "s.textContent=t;setTimeout(function(){s.textContent='';},6000);})"
 ".catch(function(){s.textContent='failed';});}"
-"var fa={x:300,y:300,w:400,h:400,peak:0,url:null,busy:false,drag:null,timer:null};"
+"var fa={x:300,y:300,w:400,h:400,peak:0,url:null,busy:false,drag:null,timer:null,locked:false};"
 "function faPt(e){var r=$g('faLive').getBoundingClientRect();return [Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))];}"
 "function faDrawBox(){var b=$g('faBox');b.style.left=(fa.x/10)+'%';b.style.top=(fa.y/10)+'%';b.style.width=(fa.w/10)+'%';b.style.height=(fa.h/10)+'%';}"
 "function faSet(a,b){var x0=Math.min(a[0],b[0]),y0=Math.min(a[1],b[1]),x1=Math.max(a[0],b[0]),y1=Math.max(a[1],b[1]);fa.x=Math.round(x0*1000);fa.y=Math.round(y0*1000);fa.w=Math.max(40,Math.round((x1-x0)*1000));fa.h=Math.max(40,Math.round((y1-y0)*1000));faDrawBox();}"
 "function faDown(e){fa.drag=faPt(e);e.currentTarget.setPointerCapture(e.pointerId);e.preventDefault();}"
 "function faMove(e){if(fa.drag)faSet(fa.drag,faPt(e));}"
 "function faUp(e){if(!fa.drag)return;faSet(fa.drag,faPt(e));fa.drag=null;faTick();}"
-"function faTick(){clearTimeout(fa.timer);var p=$g('faBlock');if(!p||!p.offsetParent){fa.timer=setTimeout(faTick,2000);return;}if(fa.busy){fa.timer=setTimeout(faTick,300);return;}fa.busy=true;"
+"function faTick(){clearTimeout(fa.timer);var p=$g('faBlock');if(!p||!p.offsetParent){if(fa.locked){fa.locked=false;fetch('/api/focus-lock?on=0',{method:'POST'}).catch(function(){});}fa.timer=setTimeout(faTick,2000);return;}if(fa.busy){fa.timer=setTimeout(faTick,300);return;}fa.busy=true;"
+"if(!fa.locked){fa.locked=true;fetch('/api/focus-lock?on=1',{method:'POST'}).catch(function(){});}"
 "fetch('/api/focus-crop?x='+fa.x+'&y='+fa.y+'&w='+fa.w+'&h='+fa.h+'&_='+Date.now(),{cache:'no-store'})"
 ".then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);var s=r.headers.get('X-Focus-Score');return r.blob().then(function(b){return {b:b,s:s};});})"
 ".then(function(o){var old=fa.url;fa.url=URL.createObjectURL(o.b);$g('faCrop').src=fa.url;if(old)URL.revokeObjectURL(old);var sc=parseInt(o.s,10)||0;if(sc>fa.peak)fa.peak=sc;$g('faScore').textContent='Sharpness '+sc+' - peak '+fa.peak;})"
@@ -3811,6 +3812,7 @@ static esp_err_t h_focus_crop(httpd_req_t *req)
         return ESP_OK;
     }
 
+    camera_exposure_lock_touch();        /* the focus page is still looking */
     camera_fb_t *fb = camera_grab();
     if (!fb) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no frame");
@@ -3891,6 +3893,33 @@ static esp_err_t h_focus_crop(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Focus-Score", sc);
     httpd_resp_send(req, (const char *) jb, (ssize_t) jl);
     free(jb);
+    return ESP_OK;
+}
+
+/* POST /api/focus-lock?on=1|0 — exposure lock for the focus panel (FSD §5,
+ * v3.83). on=1 freezes exposure and gain; it lapses by itself 60 s after the
+ * last /api/focus-crop, and on=0 releases it at once. OV5640 only. */
+static esp_err_t h_focus_lock(httpd_req_t *req)
+{
+    char q[32] = {0}, v[8] = {0};
+    bool on = false;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "on", v, sizeof(v)) == ESP_OK)
+        on = v[0] == '1';
+    esp_err_t e = camera_exposure_lock(on);
+    if (e == ESP_ERR_NOT_SUPPORTED) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "exposure lock needs the OV5640");
+        return ESP_OK;
+    }
+    if (e != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "sensor write failed");
+        return ESP_OK;
+    }
+    char js[48];
+    snprintf(js, sizeof(js), "{\"locked\":%s}", camera_exposure_locked() ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_sendstr(req, js);
     return ESP_OK;
 }
 
@@ -7348,6 +7377,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/capture", .method = HTTP_POST, .handler = h_capture    },
         { .uri = "/api/focus",   .method = HTTP_POST, .handler = h_focus      },
         { .uri = "/api/focus-crop", .method = HTTP_GET, .handler = h_focus_crop },
+        { .uri = "/api/focus-lock", .method = HTTP_POST, .handler = h_focus_lock },
         { .uri = "/api/detect",  .method = HTTP_POST, .handler = h_detect     },
         { .uri = "/api/time",    .method = HTTP_POST, .handler = h_time_set   },
         { .uri = "/api/days",    .method = HTTP_GET,  .handler = h_days       },

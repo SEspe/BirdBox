@@ -187,7 +187,7 @@ Settings apply immediately — no reboot needed (resolution excepted).	Innstilli
 Focus now	Fokuser nå
 Manual focus aid	Manuell fokushjelp
 Take snapshot	Ta bilde
-Reset peak	Nullstill topp
+Reset peak	Nullstill beste
 Save Settings	Lagre innstillinger
 Backup & Restore	Sikkerhetskopi og gjenoppretting
 Download all settings to a file, or restore them from one after a reset or NVS wipe — so your tuning (zone, sensitivity, confidence…) survives a re-provision without re-entering it by hand.	Last ned alle innstillinger til en fil, eller gjenopprett dem fra en etter nullstilling eller NVS-sletting — slik at justeringene dine (sone, følsomhet, konfidens…) overlever re-provisjonering uten å måtte tastes inn på nytt.

@@ -229,6 +229,64 @@ static void apply_gain_ceiling(sensor_t *s)
         ESP_LOGI(TAG, "OV5640 AGC ceiling set to 4x");
 }
 
+/* Exposure lock for the manual-focus aid (FSD §5, v3.83). With 0x3503 bits 0
+ * and 1 set (manual AEC and AGC) the sensor holds the exposure and gain it had
+ * when the lock was taken, so a focus sweep is not read as a change in focus.
+ * It is a request, not a setting: it lapses after EXP_LOCK_IDLE_S without a
+ * refresh (the focus page refreshes it on every crop), so a closed tab cannot
+ * leave the Live view frozen. OV5640 only, like the gain ceiling. */
+#define EXP_LOCK_IDLE_S 60
+static volatile bool            s_exp_locked = false;
+static volatile int64_t         s_exp_until_us = 0;
+static esp_timer_handle_t       s_exp_timer = NULL;
+
+static esp_err_t exp_lock_write(bool on)
+{
+    sensor_t *s = esp_camera_sensor_get();
+    if (!s || s->id.PID != 0x5640) return ESP_ERR_NOT_SUPPORTED;
+    if (s->set_reg(s, 0x3503, 0x03, on ? 0x03 : 0x00) != 0) return ESP_FAIL;
+    return ESP_OK;
+}
+
+static void exp_lock_expire_cb(void *arg)
+{
+    (void) arg;
+    if (!s_exp_locked || esp_timer_get_time() < s_exp_until_us) return;
+    if (exp_lock_write(false) == ESP_OK) {
+        s_exp_locked = false;
+        ESP_LOGI(TAG, "exposure lock lapsed (no focus refresh for %d s); auto exposure back",
+                 EXP_LOCK_IDLE_S);
+    }   /* on failure it stays set and the next tick retries */
+}
+
+esp_err_t camera_exposure_lock(bool on)
+{
+    if (!s_available) return ESP_ERR_INVALID_STATE;
+    if (!on) {
+        esp_err_t e = exp_lock_write(false);
+        if (e == ESP_OK) { s_exp_locked = false; ESP_LOGI(TAG, "exposure lock off"); }
+        return e;
+    }
+    esp_err_t e = exp_lock_write(true);
+    if (e != ESP_OK) return e;
+    s_exp_locked = true;
+    s_exp_until_us = esp_timer_get_time() + (int64_t) EXP_LOCK_IDLE_S * 1000000;
+    if (!s_exp_timer) {
+        const esp_timer_create_args_t a = { .callback = exp_lock_expire_cb, .name = "explock" };
+        if (esp_timer_create(&a, &s_exp_timer) == ESP_OK)
+            esp_timer_start_periodic(s_exp_timer, 5000000);
+    }
+    ESP_LOGI(TAG, "exposure locked for the focus aid (lapses after %d s idle)", EXP_LOCK_IDLE_S);
+    return ESP_OK;
+}
+
+bool camera_exposure_locked(void) { return s_exp_locked; }
+
+void camera_exposure_lock_touch(void)
+{
+    if (s_exp_locked) s_exp_until_us = esp_timer_get_time() + (int64_t) EXP_LOCK_IDLE_S * 1000000;
+}
+
 /* The actual esp_camera_init sequence, shared by boot and by watchdog
  * recovery. Callers other than camera_init() (i.e. recovery) already hold
  * s_cam_mtx. */
@@ -306,6 +364,7 @@ static esp_err_t camera_hw_init(void)
                                          check (FSD v1.38) decides from here
                                          whether fast_shutter should engage */
     apply_gain_ceiling(s);            /* after every (re)init, see above */
+    if (s_exp_locked) exp_lock_write(true);   /* a reset sensor is back on auto */
     s_last_good_us = esp_timer_get_time();       /* seed heartbeat: no false
                                                     stall before the 1st grab */
     /* Bump LAST, and only on success. Anything outside this file that caches
