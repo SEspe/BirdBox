@@ -28,6 +28,7 @@ idf_component_register(
         "capture_name.c"
         "count_table.c"
         "focus_core.c"       # manual-focus sharpness score, pure, unit-tested in test/host
+        "thermal_core.c"     # chip temperature levels with hysteresis, pure, unit-tested (v3.85)
     INCLUDE_DIRS "."
     EMBED_TXTFILES
         "inat_roots.pem"   # pinned iNat root CAs (v2.64) — see inat.c

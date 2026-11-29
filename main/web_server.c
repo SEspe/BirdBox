@@ -25,6 +25,7 @@
 #include "update_check.h"
 #include "csv_field.h"
 #include "focus_core.h"      /* manual-focus sharpness score (v3.81) */
+#include "thermal_core.h"    /* chip temperature levels with hysteresis (v3.85) */
 #include "img_converters.h"  /* fmt2jpg — encode the focus crop */
 #include "jpeg_decoder.h"    /* esp_jpeg — decode the full frame for the crop */
 
@@ -140,6 +141,18 @@ static float soc_temp_c(void)
 /* Public wrapper: ha.c publishes the same reading the Debug tab shows, and
  * the sensor handle is installed lazily above. */
 float web_soc_temp_c(void) { return soc_temp_c(); }
+
+/* Chip temperature level, with hysteresis (v3.85, thermal_core.c). Read by
+ * /api/status, the stream start and the stream loop, so the level is always
+ * current when a viewer asks. */
+static therm_level_t s_therm = THERM_OK;
+static therm_level_t therm_sample(float *out_c)
+{
+    float c = soc_temp_c();
+    s_therm = therm_next(s_therm, c);
+    if (out_c) *out_c = c;
+    return s_therm;
+}
 
 /* Heap low-water mark, tracked by main.c's housekeeping task (FSD §5) */
 extern uint32_t g_heap_min;
@@ -753,6 +766,7 @@ ROT_OPTIONS
 "<div class='sdbadge' id='sdbadge'>&#9888; SD WRITE FAILING &mdash; captures are not being saved</div>"
 "</div>"
 "<div class='sts' id='sts'></div>"
+"<div class='sts' id='tmpl' style='margin-top:2px'></div>"
 "<button class='act' onclick='snap()'>&#128247; Snapshot to SD</button>"
 "<button class='act' id='detBtn' data-on='1' onclick='detToggle()'>&#9208; Disable detection</button>"
 "<button class='act' id='zoneBtn' onclick='zoneEdit(true)'>&#9638; Edit detection zone</button>"
@@ -1663,6 +1677,9 @@ ROT_OPTIONS
 "if(s.lastEvent)t+=' | last: <a href=\"'+s.lastEvent+'\">'+s.lastEvent.split('/').pop()+'</a>';"
 "if(s.species)t+=' ('+s.species+')';"
 "document.getElementById('sts').innerHTML=t;"
+"window.g_hot=(s.tempLevel===2);"
+"var tl=$g('tmpl');if(tl&&s.tempC>-100){var col=s.tempLevel===2?'#ff5050':(s.tempLevel===1?'#e0a030':'#9fb');"
+"tl.style.color=col;tl.textContent='chip '+s.tempC.toFixed(1)+' \\u00b0C'+(s.tempLevel===2?' - HOT: live stream paused':(s.tempLevel===1?' - warm':''));}"
 "$g('hip').textContent=s.ip;"
 /* Species overlay in the live view: the last event's species + confidence with a
  * Dompap avatar. Shown (and pops) on a NEW event — keyed to the events count, so
@@ -1796,7 +1813,7 @@ ROT_OPTIONS
 "if(s.streamUsed>=s.streamMax)m.innerHTML='\\uD83D\\uDCF5 Live view busy<div class=lms>All '+s.streamMax+' stream slots are in use by other viewers. It will reconnect automatically when one frees.</div>'+rb;"
 "else m.innerHTML='\\u26A0\\uFE0F No video<div class=lms>Camera stream unavailable.</div>'+rb;"
 "}).catch(function(){m.innerHTML='\\u26A0\\uFE0F No connection to the device<br><button onclick=\"liveRetry()\">Retry</button>';});}"
-"function liveRetry(){var lv=$g('live');if(!lv)return;liveArm();lv.src='/stream?t='+Date.now();}"
+"function liveRetry(){if(window.g_hot)return;var lv=$g('live');if(!lv)return;liveArm();lv.src='/stream?t='+Date.now();}"
 "function detApply(en){var b=$g('detBtn');if(b){b.dataset.on=en?'1':'0';"
 "b.innerHTML=en?'\\u23F8 Disable detection':'\\u25B6 Enable detection';"
 "b.classList.toggle('off',!en);}"
@@ -3218,8 +3235,17 @@ static void stream_task(void *arg)
     }
 
     char hdr[64];
+    int64_t next_therm_us = 0;
     for (;;) {
         if (stream_peer_closed(fd)) break;         /* client gone — free the slot now */
+        if (esp_timer_get_time() >= next_therm_us) {       /* chip-hot stop (v3.85) */
+            next_therm_us = esp_timer_get_time() + 2000000;
+            float sc = 0;
+            if (therm_sample(&sc) == THERM_HOT) {
+                ESP_LOGW(TAG, "stream stopped: chip at %.1f C", sc);
+                break;
+            }
+        }
         camera_fb_t *fb = camera_grab();
         if (!fb) {
             ESP_LOGW(TAG, "stream: no frame from camera");
@@ -3252,6 +3278,15 @@ static esp_err_t h_stream(httpd_req_t *req)
     if (s_stream_clients >= STREAM_MAX_CLIENTS) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_sendstr(req, "stream busy: max 2 concurrent clients");
+        return ESP_OK;
+    }
+    float hot_c = 0;
+    if (therm_sample(&hot_c) == THERM_HOT) {   /* refused while the chip is hot (v3.85) */
+        char msg[96];
+        snprintf(msg, sizeof(msg), "{\"error\":\"chip hot, stream paused\",\"tempC\":%.1f}", hot_c);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, msg);
         return ESP_OK;
     }
 
@@ -5852,14 +5887,16 @@ static esp_err_t h_status(httpd_req_t *req)
     update_check_latest(upd_latest, sizeof(upd_latest));   /* digits and dots only */
     update_check_error(upd_err, sizeof(upd_err));          /* fixed short tags */
 
-    char buf[1040];  /* grew with spFile/clsBusy/fastBird, two long capture paths, queue, update check */
+    float tc_now = 0;
+    therm_level_t tl_now = therm_sample(&tc_now);
+    char buf[1200];  /* grew with spFile/clsBusy/fastBird, two long capture paths, queue, update check */
     snprintf(buf, sizeof(buf),
         "{\"name\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"ch\":%d,"
         "\"heap\":%lu,\"uptime\":%lld,\"portal\":%s,\"wifiReconnects\":%lu,"
         "\"sdPresent\":%s,\"sdTotalMB\":%llu,\"sdFreeMB\":%llu,\"sdWriteOk\":%s,"
         "\"time\":\"%s\",\"clockSrc\":\"%s\","
         "\"motion\":%s,\"detect\":%s,\"quarantineS\":%u,"
-        "\"streamUsed\":%d,\"streamMax\":%d,"
+        "\"streamUsed\":%d,\"streamMax\":%d,\"tempC\":%.1f,\"tempLevel\":%d,"
         "\"events\":%lu,\"lastEvent\":\"%s\",\"species\":\"%s\",\"spConf\":%u,"
         "\"spLive\":%s,\"evStart\":%lu,\"clsSeq\":%lu,\"spFile\":\"%s\","
         "\"clsBusy\":%s,\"fastBird\":%s,\"cooldownS\":%u,"
@@ -5879,6 +5916,7 @@ static esp_err_t h_status(httpd_req_t *req)
         motion_detection_enabled() ? "true" : "false",
         (unsigned) motion_quarantine_remaining_s(),
         s_stream_clients, STREAM_MAX_CLIENTS,
+        tc_now, (int) tl_now,
         (unsigned long) capture_event_count(),
         capture_last_event_path(),
         classify_last_species()[0] ? species : "",

@@ -14,6 +14,7 @@ int main(void)
         { "count_table",  test_count_table  },
         { "best_core",    test_best_core    },
         { "focus_core",   test_focus_core   },
+        { "thermal_core", test_thermal_core },
     };
     for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) {
         int before = g_failures, checks = g_checks;
