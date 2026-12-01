@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.87
+**Version:** 3.88
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -202,6 +202,7 @@ The model input is a **fixed `1×224×224×3` int8 tensor**. A camera frame of a
 - MJPEG live stream over HTTP (`/stream`), viewable in any browser on the LAN — embedded in the web UI's Live tab and usable as a direct URL (e.g. as a camera source in Home Assistant/VLC).
 - Configurable stream resolution/quality, independent of capture resolution; default 800×600 to keep capture quality unaffected.
 - At most 2 concurrent stream clients (memory bound); further clients get HTTP 503 with a clear message.
+- **Frame-rate cap.** `GET /stream?fps=N` limits the stream to N frames per second, N from 1 to 30. Any other value, or no parameter, is full rate. The Live view's *Stream rate* selector sets it: Full (about 5 fps at HD, the camera's own rate), Medium (2 fps) or Low (1 fps). The cap is per stream and is not saved. It reduces the work of sending frames, which is the main heat from streaming; the camera keeps running at its own rate.
 - Streaming and motion detection coexist: while a client streams, motion detection keeps running (detection uses its own low-res frames).
 - Remote (outside-LAN) viewing is explicitly **out of scope for the device itself** — no cloud relay, no port-forwarding automation. The documented path is the user's own VPN (WireGuard/Tailscale) to their LAN. This is a deliberate security decision for an open-source device.
 
