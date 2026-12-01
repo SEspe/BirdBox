@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.86
+**Version:** 3.87
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -289,7 +289,7 @@ Identical in design to the RemoteStart project's provisioning (its FSD §4 / `ma
 
 The device stores **two** networks: a **primary** (`ssid`/`pass`) and an optional **alternative "alt1"** (`ssid2`/`pass2`), both configured from the WiFi tab (each with its own scan-and-pick). This covers a box that can see two APs (e.g. a house AP and a garden repeater on a different SSID), so it isn't stranded when one is down or out of reach.
 
-- **Boot:** try the primary first (15 s / 5 retries); if unreachable, try alt1 (same budget); if both fail, open the portal — which then keeps retrying **both** networks, alternating each 60 s cycle.
+- **Boot:** with two networks stored, the box scans for each one first and tries the **strongest** first, the primary favoured by a 5 dB bonus (a tie goes to the primary). Each network gets 15 s. A network not seen in the scan goes last, in slot order. If none connects, the box opens the portal, which keeps retrying **both** networks, alternating each 60 s cycle.
 - **In service:** after 5 consecutive reconnect failures on the current AP, fail over to the other stored network, and keep alternating — so the box latches onto whichever AP is actually present as it roams or as APs come and go. Never reopens the portal once ever-connected.
 - **Shared IP setting:** the DHCP-or-static IP configuration (§4.5) applies to **whichever** network connects. A single static address is only valid if the primary and alt1 are on the **same subnet**; for APs on different subnets, use DHCP. The WiFi tab states this.
 - **Visibility:** the WiFi tab shows the currently-connected AP, the device's current IP address, and both configured SSIDs (`GET /api/wificfg`, passwords never exposed); the Debug tab's WiFi Link section shows the connected network name (`apSsid` in `/api/sysinfo`).
@@ -297,7 +297,7 @@ The device stores **two** networks: a **primary** (`ssid`/`pass`) and an optiona
 
 **Signal-based preference.** Failover alone only reacts to total failure, which leaves the common bad case untouched: a connection that works but is awful. A box sat on a −85 dBm AP at 2.9 KB/s for hours while a −58 dBm one was in range, because nothing was failing; failover also never returns to primary once it has moved off. The box therefore re-evaluates periodically and moves to a materially stronger stored network.
 
-It is deliberately hard to trigger, because a switch costs a reconnect and with it the stream, any in-flight OTA and a DHCP round trip — the cost of a wrong decision far exceeds the cost of waiting another hour. The candidate must beat the current AP by a wide margin, must do so on several consecutive checks, and a long cooldown after any switch makes ping-pong impossible by construction even if both APs sit right at the margin. Never runs while streaming or mid-OTA. If the better-looking AP will not accept the connection, the box returns to the previous network immediately rather than waiting for ordinary failover. Inert unless two genuinely different SSIDs are stored — both slots holding the same name is a real configuration and switching between identical configs is churn.
+The check runs every 5 minutes. Each network's RSSI is an exponentially weighted average (30 % new sample), so one noisy scan cannot decide. The candidate must beat the current network's average by 6 dB on 2 consecutive checks, so a sustained advantage moves the box within about 10 minutes. Going back to the network the box just left needs 10 dB. A link averaging below −85 dBm is failing, and a qualifying candidate moves it on the first check. After any switch a 60-minute cooldown applies, which together with the wider return margin prevents ping-pong. Never runs while streaming or mid-OTA. If the better-looking network will not accept the connection, the box returns to the previous network immediately rather than waiting for ordinary failover. Inert unless two genuinely different SSIDs are stored — both slots holding the same name is a real configuration and switching between identical configs is churn. The decision logic is pure C (`wifi_pick_core.c`), unit-tested in `test/host`.
 
 ### 4.8 mDNS — `http://birdbox.local/`
 
