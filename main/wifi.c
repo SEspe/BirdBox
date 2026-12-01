@@ -15,6 +15,7 @@
 #include "version.h"
 #include "settings.h"
 #include "web_server.h"
+#include "wifi_pick_core.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -59,6 +60,7 @@ static bool               s_wifi_ever_connected = false;
 static bool               s_connected = false;
 static bool               s_portal_mode = false;
 static bool               s_have_stored_creds = false;
+static volatile bool      s_boot_hold = false;   /* boot scan picks, not STA_START (v3.87) */
 static bool               s_sntp_started = false;
 
 /* Portal verify state (§4.4): PENDING while the submitted creds are being
@@ -349,7 +351,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         if (id == WIFI_EVENT_STA_START) {
             /* In portal (APSTA) mode the STA config still holds the failed
              * credentials — the portal loop owns retry timing there. */
-            if (!s_portal_mode) esp_wifi_connect();
+            if (!s_portal_mode && !s_boot_hold) esp_wifi_connect();
         } else if (id == WIFI_EVENT_STA_CONNECTED) {
             /* Static verify: no DHCP exchange follows, so association with the
              * submitted address is the success signal (DHCP reports via GOT_IP). */
@@ -601,14 +603,25 @@ static void start_config_portal(void)
  *     construction, even if both APs sit right at the margin
  *   - never while streaming or mid-OTA
  *
- * Worst case that still switches: a genuinely better AP wins three checks in a
- * row, so roughly 45 minutes of sustained advantage before anything moves. */
-#define WIFI_PREF_CHECK_MIN      15   /* minutes between evaluations          */
-#define WIFI_PREF_MARGIN_DB      12   /* candidate must beat current by this  */
-#define WIFI_PREF_CONFIRMS        3   /* consecutive wins before switching    */
-#define WIFI_PREF_COOLDOWN_MIN  120   /* no further switch for this long      */
+ * v3.87 (1.5.35) retuned these. The 12 dB / 3-check / 15-minute rule kept a box
+ * on a primary at -79 dBm while the alternative read −50 dBm: one instantaneous
+ * RSSI wobbles several dB between scans, so a 12 dB gap rarely held for three
+ * checks in a row. Now the RSSI is smoothed (wifi_pick_core.c), the gap is 6 dB,
+ * the checks are 5 minutes apart with 2 confirmations, and the cooldown is one
+ * hour. Going back to the network just left needs 10 dB, which, with the
+ * cooldown, is what stops ping-pong. A link below −85 dBm switches on the first
+ * qualifying check. Worst case that still switches: about 10 minutes of
+ * sustained advantage. */
+#define WIFI_PREF_CHECK_MIN       5   /* minutes between evaluations          */
+#define WIFI_PREF_MARGIN_DB       6   /* candidate must beat current by this  */
+#define WIFI_PREF_RETURN_MARGIN_DB 10 /* switching back to the one just left  */
+#define WIFI_PREF_CONFIRMS        2   /* consecutive wins before switching    */
+#define WIFI_PREF_COOLDOWN_MIN   60   /* no further switch for this long      */
 
-static int     s_pref_confirms   = 0;
+static wifi_pick_state_t s_pick = {0};
+static int32_t s_avg_x10[WIFI_MAX_NETS];   /* smoothed RSSI, tenths of a dB */
+static bool    s_have_avg[WIFI_MAX_NETS];
+static int     s_last_from = -1;           /* network we switched away from */
 static int64_t s_pref_cooldown_until_us = 0;
 
 /* RSSI of a stored SSID from a targeted scan, or 0 if not seen. Scanning while
@@ -655,26 +668,35 @@ static void wifi_pref_task(void *arg)
         if (esp_wifi_sta_get_ap_info(&cur) != ESP_OK) continue;
 
         int other = (s_cur_net + 1) % s_net_count;
+        /* Smooth both networks: one scan is noisy, a smoothed value is not
+         * (v3.87). An unseen candidate keeps its old average and resets the
+         * confirmation count in wifi_pick_step. */
+        s_avg_x10[s_cur_net] = wifi_pick_smooth(s_avg_x10[s_cur_net],
+                                                s_have_avg[s_cur_net], cur.rssi);
+        s_have_avg[s_cur_net] = true;
         int other_rssi = scan_rssi(s_nets[other].ssid);
-        if (other_rssi == 0) { s_pref_confirms = 0; continue; }
-
-        if (other_rssi >= cur.rssi + WIFI_PREF_MARGIN_DB) {
-            s_pref_confirms++;
-            ESP_LOGI(TAG, "pref: %s %d dBm beats %s %d dBm (%d/%d confirmations)",
-                     s_nets[other].ssid, other_rssi, s_nets[s_cur_net].ssid,
-                     cur.rssi, s_pref_confirms, WIFI_PREF_CONFIRMS);
-        } else {
-            if (s_pref_confirms) ESP_LOGI(TAG, "pref: advantage gone, reset");
-            s_pref_confirms = 0;
-            continue;
+        bool other_seen = other_rssi != 0;
+        if (other_seen) {
+            s_avg_x10[other] = wifi_pick_smooth(s_avg_x10[other],
+                                                s_have_avg[other], other_rssi);
+            s_have_avg[other] = true;
         }
-        if (s_pref_confirms < WIFI_PREF_CONFIRMS) continue;
+        int margin = (s_last_from == other) ? WIFI_PREF_RETURN_MARGIN_DB
+                                            : WIFI_PREF_MARGIN_DB;
+        wifi_pick_action_t act = wifi_pick_step(&s_pick, s_avg_x10[s_cur_net],
+                                                other_seen, s_avg_x10[other],
+                                                margin, WIFI_PREF_CONFIRMS);
+        ESP_LOGI(TAG, "pref: %s %d dBm (avg %.1f) vs %s %d dBm (avg %.1f) %s",
+                 s_nets[s_cur_net].ssid, cur.rssi, s_avg_x10[s_cur_net] / 10.0f,
+                 s_nets[other].ssid, other_rssi, s_avg_x10[other] / 10.0f,
+                 act == WIFI_PICK_SWITCH ? "-> switch" : "-> hold");
+        if (act != WIFI_PICK_SWITCH) continue;
 
         /* Sustained and wide enough: move, and be ready to move back. */
         int was = s_cur_net;
         ESP_LOGW(TAG, "pref: switching to %s (%d dBm) from %s (%d dBm)",
                  s_nets[other].ssid, other_rssi, s_nets[was].ssid, cur.rssi);
-        s_pref_confirms = 0;
+        s_last_from = was;
         s_pref_cooldown_until_us = esp_timer_get_time() +
                                    (int64_t) WIFI_PREF_COOLDOWN_MIN * 60 * 1000000LL;
         s_cur_net = other;
@@ -692,6 +714,7 @@ static void wifi_pref_task(void *arg)
             ESP_LOGW(TAG, "pref: %s would not connect — reverting to %s",
                      s_nets[other].ssid, s_nets[was].ssid);
             s_cur_net = was;
+            s_last_from = -1;      /* nothing to return to: back on the old net */
             set_sta_config(was);
             esp_wifi_connect();
         }
@@ -724,7 +747,10 @@ esp_err_t wifi_start(void)
         s_cur_net = WIFI_SLOT_PRIMARY;
         set_sta_config(WIFI_SLOT_PRIMARY);
         apply_static_ip(sta_netif);         /* shared IP setting for both nets */
-        ESP_ERROR_CHECK(esp_wifi_start());  /* STA_START connects to slot 0    */
+        /* With two networks, STA_START must not connect to slot 0 by itself:
+         * the boot scan below chooses the order (FSD §4.7, v3.87). */
+        s_boot_hold = (s_net_count > 1);
+        ESP_ERROR_CHECK(esp_wifi_start());
 
         /* Modem-sleep power save adds DTIM-interval latency to every HTTP
          * exchange — deadly for an MJPEG stream. Device is mains-powered. */
@@ -734,18 +760,41 @@ esp_err_t wifi_start(void)
         esp_err_t txp = esp_wifi_set_max_tx_power(84);
         if (txp != ESP_OK) ESP_LOGW(TAG, "set_max_tx_power: %s", esp_err_to_name(txp));
 
-        /* Try each stored network in turn — primary, then alt1 (FSD §4.7).
-         * The shared static-IP/DHCP setting applies to whichever connects; a
-         * single static address is only valid if both APs share a subnet,
-         * otherwise use DHCP. */
+        /* Boot order (FSD §4.7, v3.87): the strongest stored network first,
+         * the primary favoured by a small bonus. Slot order alone sent a box at
+         * −79 dBm to its primary while the alternative read −50 dBm. A single
+         * network is not scanned. */
+        int order[WIFI_MAX_NETS] = { WIFI_SLOT_PRIMARY };
+        int nord = 1;
+        if (s_net_count > 1) {
+            int  rssi[WIFI_MAX_NETS] = { 0 };
+            bool seen[WIFI_MAX_NETS] = { false };
+            for (int i = 0; i < s_net_count; i++) {
+                rssi[i] = scan_rssi(s_nets[i].ssid);
+                seen[i] = rssi[i] != 0;
+            }
+            nord = wifi_pick_order(rssi, seen, s_net_count, order);
+            ESP_LOGI(TAG, "boot scan: %s %d dBm, %s %d dBm -> trying %s first",
+                     s_nets[0].ssid, rssi[0], s_nets[1].ssid, rssi[1],
+                     s_nets[order[0]].ssid);
+        }
+        s_boot_hold = false;
+
+        /* Try each stored network in that order (FSD §4.7). The shared
+         * static-IP/DHCP setting applies to whichever connects; a single
+         * static address is only valid if both APs share a subnet, otherwise
+         * use DHCP. */
         bool connected = false;
-        for (int i = 0; i < s_net_count; i++) {
-            if (i > 0) {                    /* slot 0 already connecting above  */
-                s_cur_net = i;
-                set_sta_config(i);
-                s_retry_count = 0;
-                xEventGroupClearBits(s_wifi_eg, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
-                ESP_LOGI(TAG, "primary unreachable — trying alternative %s", s_nets[i].ssid);
+        for (int k = 0; k < nord; k++) {
+            int i = order[k];
+            s_cur_net = i;
+            set_sta_config(i);
+            s_retry_count = 0;
+            xEventGroupClearBits(s_wifi_eg, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+            /* A single network was already connecting from STA_START. */
+            if (k > 0 || s_net_count > 1) {
+                if (k > 0)
+                    ESP_LOGI(TAG, "trying %s next", s_nets[i].ssid);
                 esp_wifi_connect();
             }
             EventBits_t bits = xEventGroupWaitBits(s_wifi_eg,
