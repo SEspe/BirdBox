@@ -1683,7 +1683,8 @@ ROT_OPTIONS
 "document.getElementById('sts').innerHTML=t;"
 "window.g_hot=(s.tempLevel===2);window.g_asleep=!!s.camAsleep;"
 "var tl=$g('tmpl');if(tl&&s.tempC>-100){var col=s.tempLevel===2?'#ff5050':(s.tempLevel===1?'#e0a030':'#9fb');"
-"tl.style.color=col;tl.textContent='chip '+s.tempC.toFixed(1)+' \\u00b0C'+(s.tempLevel===2?' - HOT: live stream paused':(s.tempLevel===1?' - warm':''));}"
+"var cap=s.tempLevel===1&&s.streamUsed>0&&(typeof g_fps==='undefined'||g_fps===0||g_fps>2);"
+"tl.style.color=col;tl.textContent='chip '+s.tempC.toFixed(1)+' \\u00b0C'+(s.tempLevel===2?' - HOT: live stream paused':(s.tempLevel===1?' - warm'+(cap?' \\u00b7 stream reduced to 2 fps':''):''));}"
 "$g('hip').textContent=s.ip;"
 /* Species overlay in the live view: the last event's species + confidence with a
  * Dompap avatar. Shown (and pops) on a NEW event — keyed to the events count, so
@@ -3228,11 +3229,21 @@ static bool stream_peer_closed(int fd)
  * full rate, which is what every stream did before. */
 typedef struct { httpd_req_t *req; int fps; } stream_arg_t;
 
+/* Stream cap (v3.89): while the chip is WARM, or two streams are open, a stream
+ * runs at most this many frames per second, whatever rate the viewer chose. Full rate, 5 fps and 2 fps
+ * were measured at 2 streams: +11, +9 and +4 °C over the same five minutes. */
+#define STREAM_CAP_FPS 2
+
+/* Debug (v3.89): the frame rate the newest stream thread is pacing at, from its
+ * warm check; -1 until a stream has run. Shown as streamFpsEff on /api/status. */
+static volatile int s_stream_fps_eff = -1;
+
 static void stream_task(void *arg)
 {
     stream_arg_t *sa = (stream_arg_t *) arg;
     httpd_req_t *req = sa->req;
-    int64_t interval_us = sa->fps > 0 ? 1000000 / sa->fps : 0;
+    int req_fps = sa->fps;
+    int64_t interval_us = req_fps > 0 ? 1000000 / req_fps : 0;
     free(sa);
     httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=frame");
     int fd = httpd_req_to_sockfd(req);
@@ -3257,10 +3268,20 @@ static void stream_task(void *arg)
         if (esp_timer_get_time() >= next_therm_us) {       /* chip-hot stop (v3.85) */
             next_therm_us = esp_timer_get_time() + 2000000;
             float sc = 0;
-            if (therm_sample(&sc) == THERM_HOT) {
+            therm_level_t lvl = therm_sample(&sc);
+            if (lvl == THERM_HOT) {
                 ESP_LOGW(TAG, "stream stopped: chip at %.1f C", sc);
                 break;
             }
+            /* Caps (v3.89): a WARM chip, or a second stream open at once, limits
+             * each stream to STREAM_CAP_FPS. The second stream protects the
+             * detector, which two full-rate streams starved. Re-evaluated every
+             * check, so the viewer's choice returns when either cap clears. */
+            int eff_fps = req_fps;
+            bool capped = lvl == THERM_WARM || s_stream_clients > 1;
+            if (capped && (req_fps == 0 || req_fps > STREAM_CAP_FPS)) eff_fps = STREAM_CAP_FPS;
+            interval_us = eff_fps > 0 ? 1000000 / eff_fps : 0;
+            s_stream_fps_eff = eff_fps;
         }
         camera_fb_t *fb = camera_grab();
         if (!fb) {
@@ -5949,7 +5970,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"sdPresent\":%s,\"sdTotalMB\":%llu,\"sdFreeMB\":%llu,\"sdWriteOk\":%s,"
         "\"time\":\"%s\",\"clockSrc\":\"%s\","
         "\"motion\":%s,\"detect\":%s,\"quarantineS\":%u,"
-        "\"streamUsed\":%d,\"streamMax\":%d,\"tempC\":%.1f,\"tempLevel\":%d,\"camAsleep\":%s,"
+        "\"streamUsed\":%d,\"streamMax\":%d,\"tempC\":%.1f,\"tempLevel\":%d,\"camAsleep\":%s,\"streamFpsEff\":%d,"
         "\"events\":%lu,\"lastEvent\":\"%s\",\"species\":\"%s\",\"spConf\":%u,"
         "\"spLive\":%s,\"evStart\":%lu,\"clsSeq\":%lu,\"spFile\":\"%s\","
         "\"clsBusy\":%s,\"fastBird\":%s,\"cooldownS\":%u,"
@@ -5969,7 +5990,7 @@ static esp_err_t h_status(httpd_req_t *req)
         motion_detection_enabled() ? "true" : "false",
         (unsigned) motion_quarantine_remaining_s(),
         s_stream_clients, STREAM_MAX_CLIENTS,
-        tc_now, (int) tl_now, camera_asleep() ? "true" : "false",
+        tc_now, (int) tl_now, camera_asleep() ? "true" : "false", s_stream_fps_eff,
         (unsigned long) capture_event_count(),
         capture_last_event_path(),
         classify_last_species()[0] ? species : "",
