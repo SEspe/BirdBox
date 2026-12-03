@@ -5,20 +5,15 @@ species through iNaturalist, and checked over the first few days. About an hour
 for the setup, then a few days of watching. Full details are in
 [FSD_BirdBox.md](../../FSD_BirdBox.md).
 
-## 1. What you need
+## 1. Power on the module
 
-- A BirdBox board (ESP32-S3 with a camera module and a microSD card)
-- A microSD card, formatted FAT32
-- Power, and a phone or laptop with WiFi
-- Your home WiFi name and password
-- An internet connection for the box (species ID and clock sync both need it)
-- An iNaturalist account (step 4 shows how)
+Connect power to the module. The board and camera are in the box.
 
 ## 2. WiFi setup
 
 ![Setup in three steps](images/setup-flow.svg)
 
-1. Power the box. On first boot it starts its own WiFi network called
+1. On first boot the box starts its own WiFi network called
    **`BirdBox-Config`**.
 2. On your phone or laptop, join `BirdBox-Config` with the password
    **`birdbox1234`**. A setup page opens. If it doesn't, browse to
