@@ -1,0 +1,31 @@
+<svg viewBox="0 0 720 260" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="720" height="260" rx="12" fill="#f4f8f2"/>
+
+  <!-- ground and perch -->
+  <line x1="30" y1="225" x2="690" y2="225" stroke="#8a9a7a" stroke-width="3"/>
+  <line x1="440" y1="120" x2="600" y2="120" stroke="#6b5a3a" stroke-width="8" stroke-linecap="round"/>
+  <text x="520" y="108" text-anchor="middle" font-size="12" fill="#3a4a3a">perch / feeder</text>
+
+  <!-- box with camera -->
+  <rect x="150" y="150" width="90" height="75" rx="6" fill="#4a6b4a"/>
+  <rect x="200" y="162" width="22" height="18" rx="3" fill="#1b2a1b"/>
+  <text x="195" y="145" text-anchor="middle" font-size="12" fill="#3a4a3a">BirdBox</text>
+
+  <!-- field of view -->
+  <polygon points="222,171 440,80 440,200" fill="#4a6b4a" fill-opacity="0.15" stroke="#4a6b4a" stroke-dasharray="5 4"/>
+
+  <!-- distance marker -->
+  <line x1="222" y1="240" x2="440" y2="240" stroke="#3a4a3a"/>
+  <line x1="222" y1="234" x2="222" y2="246" stroke="#3a4a3a"/>
+  <line x1="440" y1="234" x2="440" y2="246" stroke="#3a4a3a"/>
+  <text x="331" y="256" text-anchor="middle" font-size="12" fill="#3a4a3a">about 20–30 cm (set by lens focus)</text>
+
+  <!-- do/don't notes -->
+  <g font-size="13" fill="#1e2b1e">
+    <text x="24" y="40" font-weight="700">Good</text>
+    <text x="24" y="60">• Camera faces the perch, slightly down</text>
+    <text x="24" y="78">• Bird is in the lower two-thirds of the frame</text>
+    <text x="24" y="96">• Sun behind the camera, not into the lens</text>
+    <text x="24" y="114">• Little moving foliage in the frame</text>
+  </g>
+</svg>

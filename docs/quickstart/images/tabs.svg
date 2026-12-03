@@ -1,0 +1,25 @@
+<svg viewBox="0 0 720 200" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="720" height="200" rx="12" fill="#1b2a1b"/>
+  <text x="24" y="34" font-size="15" font-weight="700" fill="#e8f3e8">BirdBox</text>
+  <text x="110" y="34" font-size="12" fill="#9fb59f">v1.5.38 · 192.168.10.37</text>
+
+  <!-- tab bar: 8 tabs -->
+  <g font-size="13" fill="#e8f3e8" text-anchor="middle">
+    <rect x="24"  y="60" width="78" height="30" rx="6" fill="#4a6b4a"/><text x="63"  y="80">Live</text>
+    <rect x="108" y="60" width="86" height="30" rx="6" fill="#2c402c"/><text x="151" y="80">Gallery</text>
+    <rect x="200" y="60" width="78" height="30" rx="6" fill="#2c402c"/><text x="239" y="80">Stats</text>
+    <rect x="284" y="60" width="90" height="30" rx="6" fill="#2c402c"/><text x="329" y="80">Settings</text>
+    <rect x="380" y="60" width="106" height="30" rx="6" fill="#2c402c"/><text x="433" y="80">Maintenance</text>
+    <rect x="492" y="60" width="72" height="30" rx="6" fill="#2c402c"/><text x="528" y="80">Debug</text>
+    <rect x="570" y="60" width="66" height="30" rx="6" fill="#2c402c"/><text x="603" y="80">WiFi</text>
+    <rect x="642" y="60" width="66" height="30" rx="6" fill="#2c402c"/><text x="675" y="80">OTA</text>
+  </g>
+
+  <!-- what each is for -->
+  <g font-size="13" fill="#c9d9c9">
+    <text x="24" y="122"><tspan font-weight="700" fill="#e8f3e8">Live</tspan> — camera view, stream, last identified bird</text>
+    <text x="24" y="144"><tspan font-weight="700" fill="#e8f3e8">Gallery</tspan> — photos by day, labels, visit viewer</text>
+    <text x="24" y="166"><tspan font-weight="700" fill="#e8f3e8">Settings</tspan> — timezone, sensitivity, quality, iNaturalist login</text>
+    <text x="24" y="188"><tspan font-weight="700" fill="#e8f3e8">Maintenance</tspan> — delete a day's photos or wipe a day</text>
+  </g>
+</svg>
