@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.89
+**Version:** 3.90
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -317,7 +317,7 @@ Single-page UI embedded in firmware (no filesystem-served assets, no CDN), tab b
 
 **Live | Gallery | Stats | Settings | Maintenance | Debug | WiFi | OTA Update**
 
-The page header shows the firmware name, the running version and the device's current IP address (after the version, on every tab), so the unit being looked at can always be identified by address.
+The page header shows the firmware name, the running version and the device's current IP address (after the version, on every tab), so the unit being looked at can always be identified by address. The Stats and Settings menus in the top bar are dropdowns: opening one closes the other, and a click anywhere else closes both.
 
 - **Live** — MJPEG stream, snapshot button, current motion-detection state indicator, quick rotation toggle (mirrors the Settings tab's rotation field).
 - **Gallery** — §3.4 browsing/labeling.
