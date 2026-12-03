@@ -4,6 +4,19 @@ Snapshot 2026-07-22 (fw 0.74.31). Nothing here is urgent — the box is healthy 
 the cert-bundle DRAM leak (the ~107 min reboot cycle) is fixed by cert-pinning
 (v2.64). Ordered by how much it actually matters.
 
+## Added 2026-12-03 (1.5.38)
+- [ ] **Encrypt NVS for the stored passwords.** The iNat, HA/MQTT broker and
+      API-key secrets sit in plaintext NVS, and the Settings page says so. Chosen
+      option: NVS encryption (needs a key partition; weak without flash
+      encryption, since the key is in flash too). Option 1 (drop the iNat password,
+      keep only the session cookie) and option 3 (flash encryption + secure boot,
+      irreversible eFuses) were not chosen. Not started.
+- [ ] **Evaluate the default JPEG quality.** Options are Best 8, High 10,
+      Standard 12 (current default), Low 18, Lowest 25. First test on .37 (OV2640,
+      HD) was inconclusive: 12 gave 50 frames/min, loopMs 670; 8 gave 73 frames/min,
+      loopMs 800. Single 60 s samples. Needs alternating repeats over longer windows
+      (ideally with birds present) and iNat ID results on saved photos.
+
 ## Added 2026-10-12 (1.4.3, HA visit labels)
 - [ ] **Confirm 1.4.3 in Home Assistant** after a real visit: hovering the newest
       "Bird visits" point shows THAT visit's outcome (or *unclassified*), and the
