@@ -743,6 +743,10 @@ ROT_OPTIONS
 " onchange='lvRotCommit()'> Mirror &#8596;</label>"
 "<label class='sts' style='margin:0'><input type='checkbox' id='lvMirV'"
 " onchange='lvRotCommit()'> Mirror &#8597;</label>"
+/* Stream rate (v3.88): caps the frames sent, to test how much heat it saves. */
+"<label class='sts' style='margin:0'>Stream rate <select id='lvFps' onchange='lvFpsCommit()'>"
+"<option value='0'>Full</option><option value='2'>Medium (2 fps)</option>"
+"<option value='1'>Low (1 fps)</option></select></label>"
 "</div>"
 "<div class='liveWrap' id='liveWrap'>"
 "<div class='detbadge' id='detbadge'><span class='dot'></span>DETECTING</div>"
@@ -1386,7 +1390,7 @@ ROT_OPTIONS
 "document.querySelectorAll('.tab').forEach(e=>e.classList.remove('on'));"
 "document.getElementById(id).classList.add('on');btn.classList.add('on');"
 "var lv=document.getElementById('live');"
-"if(id==='livep'){if(!lv.src.endsWith('/stream')){liveArm();lv.src='/stream';}}"
+"if(id==='livep'){if(lv.src.indexOf('/stream')<0){liveArm();lv.src=streamUrl();}}"
 "else{lv.src='';}"   /* stop streaming while hidden — frees a stream slot */
 "if(id==='galleryp'){loadDays();gRcPoll();"
 "if(!g_nbBound){var gg=$g('grid');if(gg){gg.addEventListener('dblclick',nbDbl);g_nbBound=true;}}}"
@@ -1679,7 +1683,8 @@ ROT_OPTIONS
 "document.getElementById('sts').innerHTML=t;"
 "window.g_hot=(s.tempLevel===2);window.g_asleep=!!s.camAsleep;"
 "var tl=$g('tmpl');if(tl&&s.tempC>-100){var col=s.tempLevel===2?'#ff5050':(s.tempLevel===1?'#e0a030':'#9fb');"
-"tl.style.color=col;tl.textContent='chip '+s.tempC.toFixed(1)+' \\u00b0C'+(s.tempLevel===2?' - HOT: live stream paused':(s.tempLevel===1?' - warm':''));}"
+"var cap=s.tempLevel===1&&s.streamUsed>0&&(typeof g_fps==='undefined'||g_fps===0||g_fps>2);"
+"tl.style.color=col;tl.textContent='chip '+s.tempC.toFixed(1)+' \\u00b0C'+(s.tempLevel===2?' - HOT: live stream paused':(s.tempLevel===1?' - warm'+(cap?' \\u00b7 stream reduced to 2 fps':''):''));}"
 "$g('hip').textContent=s.ip;"
 /* Species overlay in the live view: the last event's species + confidence with a
  * Dompap avatar. Shown (and pops) on a NEW event — keyed to the events count, so
@@ -1814,7 +1819,10 @@ ROT_OPTIONS
 "else if(s.camAsleep)m.innerHTML='\\uD83C\\uDF19 Night mode<div class=lms>The camera is asleep for the night. It wakes when it gets light.</div>'+rb;"
 "else m.innerHTML='\\u26A0\\uFE0F No video<div class=lms>Camera stream unavailable.</div>'+rb;"
 "}).catch(function(){m.innerHTML='\\u26A0\\uFE0F No connection to the device<br><button onclick=\"liveRetry()\">Retry</button>';});}"
-"function liveRetry(){if(window.g_hot||window.g_asleep)return;var lv=$g('live');if(!lv)return;liveArm();lv.src='/stream?t='+Date.now();}"
+"function liveRetry(){if(window.g_hot||window.g_asleep)return;var lv=$g('live');if(!lv)return;liveArm();lv.src=streamUrl()+(g_fps?'&':'?')+'t='+Date.now();}"
+"var g_fps=0;"   /* stream rate cap from the Live view selector, 0 = full (v3.88) */
+"function streamUrl(){return '/stream'+(g_fps?'?fps='+g_fps:'');}"
+"function lvFpsCommit(){var s=$g('lvFps');g_fps=s?(parseInt(s.value,10)||0):0;var lv=$g('live');if(lv){liveArm();lv.src=streamUrl()+(g_fps?'&':'?')+'t='+Date.now();}}"
 "function detApply(en){var b=$g('detBtn');if(b){b.dataset.on=en?'1':'0';"
 "b.innerHTML=en?'\\u23F8 Disable detection':'\\u25B6 Enable detection';"
 "b.classList.toggle('off',!en);}"
@@ -3217,9 +3225,26 @@ static bool stream_peer_closed(int fd)
     return false;                                   /* r>0 (unexpected data) or EAGAIN: still open */
 }
 
+/* Per-stream arguments: the request and its frame-rate cap (v3.88). fps 0 means
+ * full rate, which is what every stream did before. */
+typedef struct { httpd_req_t *req; int fps; } stream_arg_t;
+
+/* Stream cap (v3.89): while the chip is WARM, or two streams are open, a stream
+ * runs at most this many frames per second, whatever rate the viewer chose. Full rate, 5 fps and 2 fps
+ * were measured at 2 streams: +11, +9 and +4 °C over the same five minutes. */
+#define STREAM_CAP_FPS 2
+
+/* Debug (v3.89): the frame rate the newest stream thread is pacing at, from its
+ * warm check; -1 until a stream has run. Shown as streamFpsEff on /api/status. */
+static volatile int s_stream_fps_eff = -1;
+
 static void stream_task(void *arg)
 {
-    httpd_req_t *req = (httpd_req_t *) arg;
+    stream_arg_t *sa = (stream_arg_t *) arg;
+    httpd_req_t *req = sa->req;
+    int req_fps = sa->fps;
+    int64_t interval_us = req_fps > 0 ? 1000000 / req_fps : 0;
+    free(sa);
     httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=frame");
     int fd = httpd_req_to_sockfd(req);
 
@@ -3239,13 +3264,24 @@ static void stream_task(void *arg)
     int64_t next_therm_us = 0;
     for (;;) {
         if (stream_peer_closed(fd)) break;         /* client gone — free the slot now */
+        int64_t frame_t0 = esp_timer_get_time();
         if (esp_timer_get_time() >= next_therm_us) {       /* chip-hot stop (v3.85) */
             next_therm_us = esp_timer_get_time() + 2000000;
             float sc = 0;
-            if (therm_sample(&sc) == THERM_HOT) {
+            therm_level_t lvl = therm_sample(&sc);
+            if (lvl == THERM_HOT) {
                 ESP_LOGW(TAG, "stream stopped: chip at %.1f C", sc);
                 break;
             }
+            /* Caps (v3.89): a WARM chip, or a second stream open at once, limits
+             * each stream to STREAM_CAP_FPS. The second stream protects the
+             * detector, which two full-rate streams starved. Re-evaluated every
+             * check, so the viewer's choice returns when either cap clears. */
+            int eff_fps = req_fps;
+            bool capped = lvl == THERM_WARM || s_stream_clients > 1;
+            if (capped && (req_fps == 0 || req_fps > STREAM_CAP_FPS)) eff_fps = STREAM_CAP_FPS;
+            interval_us = eff_fps > 0 ? 1000000 / eff_fps : 0;
+            s_stream_fps_eff = eff_fps;
         }
         camera_fb_t *fb = camera_grab();
         if (!fb) {
@@ -3259,7 +3295,12 @@ static void stream_task(void *arg)
             httpd_resp_send_chunk(req, (const char *) fb->buf, fb->len) != ESP_OK;
         camera_return(fb);
         if (fail) break;               /* client went away */
-        vTaskDelay(pdMS_TO_TICKS(30)); /* pace ≈ sensor rate, yield to httpd */
+        /* Frame-rate cap (v3.88): hold each frame to its interval, so the send
+         * work, and with it the WiFi heat, falls with the rate. Never less than
+         * the 30 ms yield the stream has always had. */
+        int64_t wait_us = interval_us > 0 ? interval_us - (esp_timer_get_time() - frame_t0) : 0;
+        if (wait_us < 30000) wait_us = 30000;
+        vTaskDelay(pdMS_TO_TICKS(wait_us / 1000)); /* yield to httpd */
     }
 
     httpd_resp_send_chunk(req, NULL, 0);
@@ -3268,6 +3309,8 @@ static void stream_task(void *arg)
     ESP_LOGI(TAG, "stream client disconnected (%d active)", s_stream_clients);
     vTaskDelete(NULL);
 }
+
+static void url_decode(char *s);
 
 static esp_err_t h_stream(httpd_req_t *req)
 {
@@ -3287,6 +3330,19 @@ static esp_err_t h_stream(httpd_req_t *req)
         httpd_resp_sendstr(req, "stream busy: max 2 concurrent clients");
         return ESP_OK;
     }
+    /* Optional frame-rate cap, ?fps=N (v3.88). Anything outside 1..30, or no
+     * parameter, is full rate. */
+    int fps = 0;
+    char q[48] = {0};
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        char v[8] = {0};
+        if (httpd_query_key_value(q, "fps", v, sizeof(v)) == ESP_OK) {
+            url_decode(v);
+            fps = atoi(v);
+        }
+    }
+    if (fps < 1 || fps > 30) fps = 0;
+
     float hot_c = 0;
     if (therm_sample(&hot_c) == THERM_HOT) {   /* refused while the chip is hot (v3.85) */
         char msg[96];
@@ -3303,7 +3359,18 @@ static esp_err_t h_stream(httpd_req_t *req)
         return ESP_OK;
     }
     s_stream_clients++;
-    if (xTaskCreate(stream_task, "stream", 6144, copy, 5, NULL) != pdPASS) {
+    /* Fill the arguments before the task exists: it may run at once. */
+    stream_arg_t *sa = malloc(sizeof(*sa));
+    if (!sa) {
+        s_stream_clients--;
+        httpd_req_async_handler_complete(copy);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory for stream task");
+        return ESP_OK;
+    }
+    sa->req = copy;
+    sa->fps = fps;
+    if (xTaskCreate(stream_task, "stream", 6144, sa, 5, NULL) != pdPASS) {
+        free(sa);
         s_stream_clients--;
         httpd_req_async_handler_complete(copy);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory for stream task");
@@ -5903,7 +5970,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"sdPresent\":%s,\"sdTotalMB\":%llu,\"sdFreeMB\":%llu,\"sdWriteOk\":%s,"
         "\"time\":\"%s\",\"clockSrc\":\"%s\","
         "\"motion\":%s,\"detect\":%s,\"quarantineS\":%u,"
-        "\"streamUsed\":%d,\"streamMax\":%d,\"tempC\":%.1f,\"tempLevel\":%d,\"camAsleep\":%s,"
+        "\"streamUsed\":%d,\"streamMax\":%d,\"tempC\":%.1f,\"tempLevel\":%d,\"camAsleep\":%s,\"streamFpsEff\":%d,"
         "\"events\":%lu,\"lastEvent\":\"%s\",\"species\":\"%s\",\"spConf\":%u,"
         "\"spLive\":%s,\"evStart\":%lu,\"clsSeq\":%lu,\"spFile\":\"%s\","
         "\"clsBusy\":%s,\"fastBird\":%s,\"cooldownS\":%u,"
@@ -5923,7 +5990,7 @@ static esp_err_t h_status(httpd_req_t *req)
         motion_detection_enabled() ? "true" : "false",
         (unsigned) motion_quarantine_remaining_s(),
         s_stream_clients, STREAM_MAX_CLIENTS,
-        tc_now, (int) tl_now, camera_asleep() ? "true" : "false",
+        tc_now, (int) tl_now, camera_asleep() ? "true" : "false", s_stream_fps_eff,
         (unsigned long) capture_event_count(),
         capture_last_event_path(),
         classify_last_species()[0] ? species : "",
