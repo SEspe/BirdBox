@@ -341,6 +341,23 @@ static esp_err_t camera_hw_init(void)
         s_active_idx = CAMERA_RES_NONE;
         return err;
     }
+    /* OV3660 only: its JPEG PLL branch is tuned for a 16 MHz XCLK (ov3660.c,
+     * set_framesize). At 20 MHz the frames showed horizontal streaks and colour
+     * speckle on .39, and at 16 MHz they came out clean. Re-init at 16 MHz only
+     * when that sensor answered the probe, so the OV2640 and OV5640 keep 20 MHz. */
+    sensor_t *sen = esp_camera_sensor_get();
+    if (sen && sen->id.PID == 0x3660) {
+        esp_camera_deinit();
+        cfg.xclk_freq_hz = 16000000;
+        cfg.frame_size   = RES[idx].fs;
+        err = esp_camera_init(&cfg);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "OV3660 re-init at 16 MHz failed (%s)", esp_err_to_name(err));
+            s_active_idx = CAMERA_RES_NONE;
+            return err;
+        }
+        ESP_LOGI(TAG, "OV3660 re-initialised at 16 MHz XCLK");
+    }
     s_active_idx = idx;
     if (idx != res_idx())
         ESP_LOGW(TAG, "running at %s, not the requested %s — reboot to retry "

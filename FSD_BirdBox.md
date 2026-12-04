@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.90
+**Version:** 3.91
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -45,7 +45,7 @@ Exact pin maps are board-specific and defined per-board in a `board_config.h`; t
 
 | Peripheral | Interface | Purpose |
 |---|---|---|
-| Camera sensor (OV2640 or better) | DVP via `esp32-camera` component | Photo/clip capture, live stream, motion detection |
+| Camera sensor (OV2640, OV3660 or OV5640) | DVP via `esp32-camera` component | Photo/clip capture, live stream, motion detection |
 | microSD card | SDMMC (1-bit or 4-bit) or SPI, FAT32 | Capture storage, visit log database |
 | PIR motion sensor (optional) | GPIO input | Low-power wake / first-stage motion trigger |
 | IR LED illuminator (optional) | GPIO output | Inside-nest-box viewing in darkness (requires IR-filter-less sensor variant) |
