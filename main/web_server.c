@@ -5776,6 +5776,48 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     g_settings.sleep_mode      = field_num(body, "night=",  0, 2,  g_settings.sleep_mode);
     g_settings.sleep_probe_min = field_num(body, "nprobe=", 1, 120, g_settings.sleep_probe_min);
 
+    /* Address from the backup (1.5.42). "static" restores the old fixed IP;
+     * "dhcp" puts the unit back on DHCP. A static address that fails the same
+     * IPv4 check as POST /api/ipconfig/save is ignored, so a damaged file cannot
+     * take the box off the network. The box reboots onto the new address only
+     * when it actually differs, so restoring the same file twice is harmless. */
+    char ipmode[12] = "";
+    form_field(body, "ipmode=", ipmode, sizeof(ipmode));
+    if (ipmode[0]) {
+        bool want_static = strcmp(ipmode, "static") == 0;
+        char ip[16] = "", mask[16] = "", gw[16] = "", dns[16] = "";
+        form_field(body, "ip=",   ip,   sizeof(ip));
+        form_field(body, "mask=", mask, sizeof(mask));
+        form_field(body, "gw=",   gw,   sizeof(gw));
+        form_field(body, "dns=",  dns,  sizeof(dns));
+        esp_ip4_addr_t a;
+        bool valid = !want_static ||
+            (esp_netif_str_to_ip4(ip,   &a) == ESP_OK &&
+             esp_netif_str_to_ip4(mask, &a) == ESP_OK &&
+             (gw[0]  == '\0' || esp_netif_str_to_ip4(gw,  &a) == ESP_OK) &&
+             (dns[0] == '\0' || esp_netif_str_to_ip4(dns, &a) == ESP_OK));
+        if (!valid) {
+            ESP_LOGW(TAG, "restore: static IP in backup is invalid - keeping current address");
+        } else {
+            bool changed = (want_static != g_ipcfg_static);
+            if (want_static) {
+                changed = changed || strcmp(ip, g_ipcfg_ip) != 0 || strcmp(mask, g_ipcfg_mask) != 0 ||
+                          strcmp(gw, g_ipcfg_gw) != 0 || strcmp(dns, g_ipcfg_dns) != 0;
+            }
+            if (changed) {
+                g_ipcfg_static = want_static;
+                if (want_static) {
+                    strlcpy(g_ipcfg_ip,   ip,   sizeof(g_ipcfg_ip));
+                    strlcpy(g_ipcfg_mask, mask, sizeof(g_ipcfg_mask));
+                    strlcpy(g_ipcfg_gw,   gw,   sizeof(g_ipcfg_gw));
+                    strlcpy(g_ipcfg_dns,  dns,  sizeof(g_ipcfg_dns));
+                }
+                g_ipcfg_save_requested = true;   /* wifi task persists and reboots */
+                ESP_LOGI(TAG, "restore: address changes to %s", want_static ? ip : "DHCP");
+            }
+        }
+    }
+
     settings_save();
 
     /* Apply live — no reboot (FSD §5) */
@@ -5856,6 +5898,26 @@ static esp_err_t h_ha_status(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* GET /api/inat/daily — today's iNaturalist counters (1.5.40): calls made,
+ * frames uploaded, live events scored and events declined. `day` is empty
+ * until SNTP has set the clock; the counters then restart at the local
+ * midnight rollover. */
+static esp_err_t h_inat_daily(httpd_req_t *req)
+{
+    char day[12] = "";
+    uint32_t calls = 0, uploads = 0, events = 0, declined = 0;
+    classify_inat_daily(day, sizeof(day), &calls, &uploads, &events, &declined);
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf),
+             "{\"day\":\"%s\",\"calls\":%lu,\"uploads\":%lu,\"events\":%lu,\"declined\":%lu}",
+             day, (unsigned long) calls, (unsigned long) uploads,
+             (unsigned long) events, (unsigned long) declined);
+    json_fit(__func__, n, sizeof(buf));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, buf);
+    return ESP_OK;
+}
+
 /* GET /api/settings/export — download every setting as one form-urlencoded
  * blob, byte-identical to the body POST /api/settings accepts. Restoring is
  * just POSTing this file back (the UI does it), so the restore path reuses that
@@ -5874,9 +5936,10 @@ static esp_err_t h_settings_export(httpd_req_t *req)
      * this file gets mailed around and dropped into cloud folders. Omitting
      * ckey/gkey reads as "keep current" on restore (see h_settings_post), so the
      * only cost is re-pasting a key after an NVS wipe. */
-    char buf[960];   /* v2.81 added sharp/dn/fmode/fpos, ~32 B; v3.03 added the
+    char buf[1280]; /* v2.81 added sharp/dn/fmode/fpos, ~32 B; v3.03 added the
                         four exported System Monitoring fields, up to ~140 B
-                        with a 64-char broker host and a 48-char username */
+                        with a 64-char broker host and a 48-char username;
+                        v3.94 added the static IP block, ~110 B */
     int n = snprintf(buf, sizeof(buf),
         "mode=%s&sens=%u&ccnt=%u&civl=%u&cool=%u&conf=%u&cap=%u&qual=%u&ir=%u"
         "&rot=%u&mirh=%u&mirv=%u&rfilt=%u&res=%u&contrast=%d&ael=%d"
@@ -5889,7 +5952,11 @@ static esp_err_t h_settings_export(httpd_req_t *req)
          * restore. A restored box therefore reconnects by itself unless the
          * broker needs a password, which is re-entered once. */
         "&haen=%u&hahost=%s&haport=%u&hauser=%s"
-        "&night=%u&nprobe=%u",
+        "&night=%u&nprobe=%u"
+        /* Address (1.5.42): a backup restored onto a fresh board puts the unit
+         * back on its old address. ipmode is "static" or "dhcp"; the ip fields
+         * are only meaningful when static, and are sent either way. */
+        "&ipmode=%s&ip=%s&mask=%s&gw=%s&dns=%s",
         g_settings.mode == MODE_FEEDER ? "feeder" : "nestbox",
         g_settings.motion_sensitivity, g_settings.capture_count,
         g_settings.capture_interval_ms, g_settings.cooldown_s,
@@ -5911,7 +5978,9 @@ static esp_err_t h_settings_export(httpd_req_t *req)
         g_settings.inat_loc,
         (unsigned) g_settings.ha_enabled, g_settings.ha_host,
         (unsigned) g_settings.ha_port, g_settings.ha_user,
-        (unsigned) g_settings.sleep_mode, (unsigned) g_settings.sleep_probe_min);
+        (unsigned) g_settings.sleep_mode, (unsigned) g_settings.sleep_probe_min,
+        g_ipcfg_static ? "static" : "dhcp",
+        g_ipcfg_ip, g_ipcfg_mask, g_ipcfg_gw, g_ipcfg_dns);
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Content-Disposition",
                        "attachment; filename=birdbox-settings.cfg");
@@ -5967,7 +6036,7 @@ static esp_err_t h_status(httpd_req_t *req)
     therm_level_t tl_now = therm_sample(&tc_now);
     char buf[1200];  /* grew with spFile/clsBusy/fastBird, two long capture paths, queue, update check */
     snprintf(buf, sizeof(buf),
-        "{\"name\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"ch\":%d,"
+        "{\"name\":\"%s\",\"version\":\"%s\",\"proto\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"ch\":%d,"
         "\"heap\":%lu,\"uptime\":%lld,\"portal\":%s,\"wifiReconnects\":%lu,"
         "\"sdPresent\":%s,\"sdTotalMB\":%llu,\"sdFreeMB\":%llu,\"sdWriteOk\":%s,"
         "\"time\":\"%s\",\"clockSrc\":\"%s\","
@@ -5979,7 +6048,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"clsQ\":%u,\"clsQMax\":%u,\"clsQPeak\":%u,\"clsQDrops\":%lu,"
         "\"lastFrames\":%d,\"lastFast\":%d,"
         "\"latest\":\"%s\",\"updAvail\":%s,\"updAgeS\":%ld,\"updErr\":\"%s\"}",
-        FIRMWARE_NAME, FIRMWARE_VERSION, ip, rssi, ch,
+        FIRMWARE_NAME, FIRMWARE_VERSION, FIRMWARE_PROTO, ip, rssi, ch,
         (unsigned long) esp_get_free_heap_size(),
         esp_timer_get_time() / 1000000,
         wifi_in_portal_mode() ? "true" : "false",
@@ -7575,6 +7644,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/night",         .method = HTTP_POST, .handler = h_night         },
         { .uri = "/api/settings/export", .method = HTTP_GET, .handler = h_settings_export },
         { .uri = "/api/sysinfo",       .method = HTTP_GET,  .handler = h_sysinfo    },
+        { .uri = "/api/inat/daily",    .method = HTTP_GET,  .handler = h_inat_daily  },
         { .uri = "/api/captures/delete", .method = HTTP_POST, .handler = h_captures_delete_batch },
         { .uri = "/captures/*",  .method = HTTP_GET,  .handler = h_captures_file },
         { .uri = "/captures/*",  .method = HTTP_DELETE, .handler = h_captures_delete },

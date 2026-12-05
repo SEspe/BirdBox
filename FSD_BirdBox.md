@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.92
+**Version:** 3.94
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -340,8 +340,9 @@ All UI data flows through JSON endpoints, so the device is scriptable/integrable
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/status` | GET | Current state: motion, last event, species, SD/heap/WiFi summary, daily update-check result (§8) |
+| `/api/status` | GET | Current state: motion, last event, species, SD/heap/WiFi summary, daily update-check result (§8). `proto` is an experiment tag, empty on release builds |
 | `/api/sysinfo` | GET | Debug-card data (heap, heapMin+age, uptime, reconnects) |
+| `/api/inat/daily` | GET | Today's iNaturalist counters: `day` (YYYY-MM-DD, empty before SNTP), `calls` (CV requests sent), `uploads` (frames uploaded), `events` (live motion events scored by iNat), `declined` (events iNat could not confirm). Counted from the live path only; recheck is not counted. Reset at local midnight and at reboot |
 | `/api/stats/best?year=YYYY` | GET | Best visits per species for one calendar year (`year=0` or omitted: all time). Each species carries its visit count, first and last seen (`first`, `last`, synced timestamps only), up to two visits (`f` image, `ts`, `pct`, `c` confirmed) and the years that have a visit log. Streamed; `400` for a year outside 1970–2999 |
 | `/api/coredump` | GET | The kept panic core dump as a raw `application/octet-stream` download (decode with `idf.py coredump-info`); `404` + `{"present":false}` when none is stored (§8) |
 | `/api/coredump/erase` | POST | Clears the stored core dump so the next panic is kept (§8) |
@@ -353,7 +354,8 @@ All UI data flows through JSON endpoints, so the device is scriptable/integrable
 | `/api/stats/reset` | POST | Set the statistics reset point to now: Stats count only later rows; the visit logs and photos are kept |
 | `/api/captures/delete` | POST | Bulk-delete photos: `date=` + `files=a.jpg,b.jpg` (multi-select) or `all=1` (whole day); add `stats=1` to also wipe that day's visit-log rows |
 | `/api/capture` | POST | Manual snapshot now |
-| `/api/settings` | GET / POST | Read/write settings |
+| `/api/settings` | GET / POST | Read/write settings. POST also restores a backup: when the file carries `ipmode`, the address is applied too (`static` with its ip/mask/gw/dns, or `dhcp`), and the box reboots onto it only if it changed. An invalid static address in a backup is ignored |
+| `/api/settings/export` | GET | Downloads the settings as a restorable file. Secrets (API keys, passwords) are left out. It includes the address mode and the static IP fields |
 | `/api/ha-status` | GET | Live state of the Home Assistant MQTT client: enabled, connected, updates sent, last error (§13) |
 | `/api/night` | GET / POST | Night-sleep state (mode, asleep, seconds asleep, last luma); POST wakes now and holds off re-sleeping (§14) |
 | `/api/ipconfig`, `/api/ipconfig/save` | GET / POST | DHCP/static IP (RemoteStart design) |

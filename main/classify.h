@@ -123,6 +123,11 @@ int32_t     classify_last_uploads(void);
  * that explains the time. */
 int32_t     classify_last_calls(void);
 
+/* Today's iNaturalist counters (1.5.40): calls, uploads, live events and the
+ * events that were declined. `day` is YYYY-MM-DD, or empty before SNTP. */
+void        classify_inat_daily(char *day, size_t dlen, uint32_t *calls,
+                                uint32_t *uploads, uint32_t *events, uint32_t *declined);
+
 int32_t     classify_sd_read_ms(void);
 int32_t     classify_sd_read_max_ms(void);
 
