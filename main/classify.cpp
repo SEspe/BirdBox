@@ -48,6 +48,9 @@ static uint8_t          s_last_conf = 0;      /* confidence % of the last event 
 static char             s_last_file[96] = "";  /* frame that scored the last ID's peak —
                                                   the "best image" the live-view Last ID
                                                   badge links to (v2.53) */
+static char             s_last_ts[24] = "";    /* visit timestamp of the last real ID; a
+                                                  recheck row takes the record over only
+                                                  when it is newer (1.5.40) */
 static volatile bool    s_last_event_ided = false; /* did the MOST RECENT event get a real
                                                        species? gates the live badge (v2.29) */
 /* The outcome of the most recent VISIT (any event the log does not file as
@@ -704,6 +707,7 @@ static void classify_task(void *arg)
                 s_last_conf = best.confidence_pct;
                 strlcpy(s_last_file, best_file[0] ? best_file : job.first_path,
                         sizeof(s_last_file));
+                strlcpy(s_last_ts, job.ts, sizeof(s_last_ts));
             }
             ESP_LOGI(TAG, "event @%s: %s (%u%%, top1 '%s', %d/%d frame(s), %ld ms)",
                      job.ts, best.species, best.confidence_pct, best.top_label[0],
@@ -1022,6 +1026,15 @@ static void recheck_task(void *arg)
             snprintf(nl, sizeof(nl), "%s,%s,%u,%d,%s,,%s,%s,%s,%s,%s",
                      row->ts, best.species, best.confidence_pct, row->frames,
                      row->path, best.latin, roi_s, top3, "inatcv", pf);
+            /* Last ID follows the recheck too (1.5.40): a real species newer than
+             * the current record takes it over, with its frame, as one record. */
+            if (best.latin[0] && strcmp(row->ts, s_last_ts) > 0) {
+                strlcpy(s_last_ts, row->ts, sizeof(s_last_ts));
+                strlcpy(s_last_species, best.species, sizeof(s_last_species));
+                strlcpy(s_last_latin, best.latin, sizeof(s_last_latin));
+                s_last_conf = best.confidence_pct;
+                strlcpy(s_last_file, row->path, sizeof(s_last_file));
+            }
             if (row->add) {
                 if (storage_append_visit_log(nl) != ESP_OK)
                     ESP_LOGW(TAG, "recheck: append for %s failed", row->path);
