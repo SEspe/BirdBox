@@ -3060,6 +3060,7 @@ ROT_OPTIONS
 "drow('Free heap low-water, today',Math.round(d.heapMinDay/1024)+' KB')+"
 "drow('Today: WiFi reconnects / capture events / motion triggers',d.wifiRecDay+' / '+d.eventsDay+' / '+d.triggersDay)+"
 "drow('Today: camera recoveries / oversized rejections / classification drops',d.camRecDay+' / '+d.rejectedDay+' / '+d.clsDropsDay)+"
+"drow('Bird visits: today / all time',d.visitsToday+' / '+d.visitsTotal)+"
 "(d.heapInt!=null?drow('Free internal DRAM',Math.round(d.heapInt/1024)+' KB (largest block '+Math.round(d.heapIntBig/1024)+' KB)',d.heapInt<40960?'bad':(d.heapInt<81920?'':'ok'))+"
 "drow('Free PSRAM',Math.round(d.heapPsram/1024)+' KB (largest block '+Math.round(d.heapPsramBig/1024)+' KB)'):'')+"
 "drow('Uptime',fmtAge(d.uptime))+"
@@ -6389,7 +6390,8 @@ static esp_err_t h_sysinfo(httpd_req_t *req)
         "\"loopMax\":%ld,\"loopMaxDay\":%ld,\"captureMax\":%ld,\"captureMaxDay\":%ld,"
         "\"submitMax\":%ld,\"submitMaxDay\":%ld,\"clsQPeakDay\":%ld,\"heapMinDay\":%ld,"
         "\"wifiRecDay\":%lu,\"eventsDay\":%lu,\"triggersDay\":%lu,\"camRecDay\":%lu,"
-        "\"rejectedDay\":%lu,\"clsDropsDay\":%lu%s}",
+        "\"rejectedDay\":%lu,\"clsDropsDay\":%lu,"
+        "\"visitsToday\":%lu,\"visitsTotal\":%lu%s}",
         (unsigned long) esp_get_free_heap_size(),
         (unsigned long) g_heap_min,
         (long long) ((now_us - g_heap_min_ts_us) / 1000000),
@@ -6444,6 +6446,7 @@ static esp_err_t h_sysinfo(httpd_req_t *req)
         (unsigned long) dstat_total_today(DT_CAM_RECOVERIES, camera_recovery_count()),
         (unsigned long) dstat_total_today(DT_REJECTED, motion_reject_count()),
         (unsigned long) dstat_total_today(DT_CLS_DROPS, classify_queue_drops()),
+        (unsigned long) ha_visits_today(), (unsigned long) ha_visits_total(),
         hw);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, buf, json_fit(__func__, n, sizeof(buf)));
