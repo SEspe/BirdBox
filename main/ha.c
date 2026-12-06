@@ -24,6 +24,7 @@
 #include "capture.h"
 #include "classify.h"
 #include "motion.h"
+#include "daystat.h"
 #include "inat.h"
 #include "storage.h"
 #include "species_i18n.h"
@@ -93,12 +94,12 @@ static const ha_entity_t ENTITIES[] = {
     { "uptime",       "Uptime",                "duration",       "s",   "measurement",  true,  false },
     { "sd_free",      "SD free",               NULL,             "MB",  "measurement",  true,  false },
     { "sd_used",      "SD used",               NULL,             "%",   "measurement",  true,  false },
-    { "wifi_rec",     "WiFi reconnects",       NULL,             NULL,  "total_increasing", true, false },
-    { "events",       "Capture events",        NULL,             NULL,  "total_increasing", false, false },
+    { "wifi_rec",     "WiFi reconnects today", NULL,             NULL,  "measurement",  true,  false },
+    { "events",       "Capture events today",  NULL,             NULL,  "measurement",  false, false },
     /* THE trend entity: cumulative bird visits, with the species and
      * confidence attached as attributes (see publish_discovery). */
     { "visits",       "Bird visits",           NULL,             "visits", "total_increasing", false, false },
-    { "triggers",     "Motion triggers",       NULL,             NULL,  "total_increasing", false, false },
+    { "triggers",     "Motion triggers today", NULL,             NULL,  "measurement",  false, false },
     /* The last IDENTIFIED bird — an unclassified visit leaves it as it was,
      * so the name says so; the visits trend carries each visit's own result. */
     { "species",      "Last identified species", NULL,           NULL,  NULL,           false, false },
@@ -128,7 +129,7 @@ static const ha_entity_t ENTITIES[] = {
      * shows up long before it gives up altogether, and nightly sleep/wake
      * cycling (§14) is new stress on exactly that path. */
     { "cam_fault",    "Camera fault",          "problem",        NULL,  NULL,           true,  true  },
-    { "cam_recoveries","Camera recoveries",    NULL,             NULL,  "total_increasing", true, false },
+    { "cam_recoveries","Camera recoveries today", NULL,           NULL,  "measurement",  true,  false },
     /* Motion cluster telemetry (§3.1). The diagnostic is a TREND, which is
      * exactly what HA history is for: `rejected` climbing while `triggers`
      * stays flat is the signature of a cluster cap set too low for the mount —
@@ -138,7 +139,7 @@ static const ha_entity_t ENTITIES[] = {
      * against `cluster_cap` shows how much headroom the current mount has. */
     { "cluster_cells","Last cluster size",     NULL,             NULL,  "measurement",  true,  false },
     { "cluster_cap",  "Cluster cap",           NULL,             NULL,  "measurement",  true,  false },
-    { "rejected",     "Oversized rejections",  NULL,             NULL,  "total_increasing", true, false },
+    { "rejected",     "Oversized rejections today", NULL,        NULL,  "measurement",  true,  false },
     { "rejected_max", "Largest rejected",      NULL,             NULL,  "measurement",  true,  false },
     /* Classification backlog (v3.18). `cls_queue` is the live depth, but a 60 s
      * publish cannot see a burst that fills and drains between samples, so
@@ -149,7 +150,7 @@ static const ha_entity_t ENTITIES[] = {
      * nothing but the serial log. */
     { "cls_queue",    "Classification queue",  NULL,             NULL,  "measurement",  true,  false },
     { "cls_queue_peak","Classification queue peak", NULL,        NULL,  "measurement",  true,  false },
-    { "cls_drops",    "Classification drops",  NULL,             NULL,  "total_increasing", true, false },
+    { "cls_drops",    "Classification drops today", NULL,        NULL,  "measurement",  true,  false },
     /* Detect-loop timing (v3.25). The loop asks for DETECT_PERIOD_MS and gets
      * far less when the box is busy: ~400 ms idle, ~1250 ms average over a day,
      * and complete stalls of 15+ s while the classifier runs. A single reading
@@ -203,6 +204,22 @@ static const ha_entity_t ENTITIES[] = {
     /* Calls, not frames. The gap between the two IS the crop path's cost, and
      * it is the number that explains an event's time (v3.39). */
     { "cls_calls",    "iNaturalist calls",     NULL,             NULL, "measurement",  true,  false },
+    /* Worst case since boot and worst case today (1.5.43). The since-boot figure
+     * says whether a slow frame has ever happened; the day figure says whether
+     * today was worse. */
+    { "grab_max",      "Frame grab max since boot",  NULL, "ms", "measurement", true, false },
+    { "grab_max_day",  "Frame grab max today",       NULL, "ms", "measurement", true, false },
+    { "decode_max",    "Frame decode max since boot", NULL, "ms", "measurement", true, false },
+    { "decode_max_day","Frame decode max today",     NULL, "ms", "measurement", true, false },
+    { "loop_max",      "Detect cadence max since boot", NULL, "ms", "measurement", true, false },
+    { "loop_max_day",  "Detect cadence max today",   NULL, "ms", "measurement", true, false },
+    { "capture_max",   "Capture time max since boot", NULL, "ms", "measurement", true, false },
+    { "capture_max_day","Capture time max today",    NULL, "ms", "measurement", true, false },
+    { "submit_max",    "Classifier hand-off max since boot", NULL, "ms", "measurement", true, false },
+    { "submit_max_day","Classifier hand-off max today", NULL, "ms", "measurement", true, false },
+    { "cls_queue_peak_day", "Classification queue peak today", NULL, NULL, "measurement", true, false },
+    { "heap_min",      "Free heap low-water since boot", NULL, "B", "measurement", true, false },
+    { "heap_min_day",  "Free heap low-water today",  NULL, "B", "measurement", true, false },
 };
 #define ENTITY_COUNT (sizeof(ENTITIES) / sizeof(ENTITIES[0]))
 
@@ -450,6 +467,13 @@ static void publish_discovery(void)
     ESP_LOGI(TAG, "published %u discovery configs", (unsigned) ENTITY_COUNT);
 }
 
+static int append_max(char *buf, size_t cap, int n, const char *key, dstat_id_t id)
+{
+    int32_t b = 0, d = 0;
+    dstat_get(id, &b, &d);
+    return jcat(buf, cap, n, ",\"%s\":%ld,\"%s_day\":%ld", key, (long) b, key, (long) d);
+}
+
 static void publish_state(void)
 {
     uint64_t sd_total = 0, sd_free = 0;
@@ -472,7 +496,10 @@ static void publish_state(void)
 
     /* Grew with the four night-sleep fields (v3.07) — a truncated state message
      * is silently invalid JSON and every entity reading it goes unknown. */
-    char buf[2048];   /* base ~700 B + up to 24 species x ~40 B (v3.14) */
+    /* static: the ha_task stack is shared with discovery and the new maxima pushed
+     * the state message past what is comfortable on it (1.5.43). Only ha_task calls
+     * this, so one buffer is enough. */
+    static char buf[3072];
     int n = snprintf(buf, sizeof(buf),
         "{\"rssi\":%d,\"heap\":%lu,\"heap_int\":%lu,\"heap_int_big\":%lu,"
         "\"psram\":%lu,\"uptime\":%lld,\"sd_free\":%llu,\"sd_used\":%u,"
@@ -494,9 +521,9 @@ static void publish_state(void)
         (unsigned long) heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
         (long long) (esp_timer_get_time() / 1000000),
         sd_free / (1024 * 1024), sd_used_pct,
-        (unsigned long) g_wifi_disconnect_count,
-        (unsigned long) capture_event_count(),
-        (unsigned long) motion_trigger_count(),
+        (unsigned long) dstat_total_today(DT_WIFI_REC, g_wifi_disconnect_count),
+        (unsigned long) dstat_total_today(DT_EVENTS, capture_event_count()),
+        (unsigned long) dstat_total_today(DT_TRIGGERS, motion_trigger_count()),
         safe, (unsigned) classify_last_confidence(),
         FIRMWARE_VERSION, ip,
         motion_active() ? "ON" : "OFF",
@@ -511,12 +538,12 @@ static void publish_state(void)
         camera_asleep() ? "OFF" : "ON",
         night_asleep_s() / 60,
         camera_fault() ? "ON" : "OFF",          /* ON = problem, HA alerts on it */
-        (unsigned long) camera_recovery_count(),
+        (unsigned long) dstat_total_today(DT_CAM_RECOVERIES, camera_recovery_count()),
         motion_ambient_contrast(),
         motion_cluster_cells(), motion_cluster_cap(),
-        (unsigned long) motion_reject_count(), motion_reject_cells(),
+        (unsigned long) dstat_total_today(DT_REJECTED, motion_reject_count()), motion_reject_cells(),
         (unsigned) classify_queue_depth(), (unsigned) classify_queue_peak(),
-        (unsigned long) classify_queue_drops(),
+        (unsigned long) dstat_total_today(DT_CLS_DROPS, classify_queue_drops()),
         (long) motion_loop_ms(), (long) motion_grab_ms(), (long) motion_decode_ms(),
         (unsigned long) motion_fast_last_ms(),
         (long) motion_capture_ms(), (long) classify_sd_read_ms(),
@@ -535,6 +562,27 @@ static void publish_state(void)
 
     int32_t cms = classify_last_duration_ms();
     if (cms >= 0) n = jcat(buf, sizeof(buf), n, ",\"classify_ms\":%ld", (long) cms);
+
+    /* Worst cases, since boot and today (1.5.43). Free heap is sampled once per
+     * publish, so the day low-water is as fine-grained as the publish interval;
+     * the since-boot low-water is the IDF's own exact figure. */
+    dstat_record_min(DS_HEAP_FREE, (int32_t) esp_get_free_heap_size());
+    n = append_max(buf, sizeof(buf), n, "grab_max", DS_GRAB_MS);
+    n = append_max(buf, sizeof(buf), n, "decode_max", DS_DECODE_MS);
+    n = append_max(buf, sizeof(buf), n, "loop_max", DS_LOOP_MS);
+    n = append_max(buf, sizeof(buf), n, "capture_max", DS_CAPTURE_MS);
+    n = append_max(buf, sizeof(buf), n, "submit_max", DS_SUBMIT_MS);
+    {
+        int32_t qb = 0, qd = 0;
+        dstat_get(DS_QUEUE_PEAK, &qb, &qd);
+        n = jcat(buf, sizeof(buf), n, ",\"cls_queue_peak_day\":%ld", (long) qd);
+    }
+    {
+        int32_t hb = 0, hd = 0;
+        dstat_get(DS_HEAP_FREE, &hb, &hd);
+        n = jcat(buf, sizeof(buf), n, ",\"heap_min\":%lu,\"heap_min_day\":%ld",
+                 (unsigned long) esp_get_minimum_free_heap_size(), (long) hd);
+    }
 
     /* Per-species visit counts and the confirmed false-positive total.
      * MUST come before the closing brace. Appended after it they are trailing

@@ -8,6 +8,7 @@ idf_component_register(
         "capture.c"
         "illum.c"
         "classify.cpp"
+        "daystat.c"
         "cloud_util.c"
         "claude.c"
         "gemini.c"

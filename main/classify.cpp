@@ -18,6 +18,7 @@
 extern "C" {          /* C headers without their own __cplusplus guards */
 #include "settings.h"
 #include "storage.h"
+#include "daystat.h"
 #include "target_species.h"
 }
 
@@ -1182,6 +1183,7 @@ bool classify_submit_event(const char (*paths)[96], const roi_t *rois,
     {
         UBaseType_t depth = uxQueueMessagesWaiting(s_jobq);
         if (depth > s_q_peak) s_q_peak = (uint16_t) depth;
+        dstat_record_max(DS_QUEUE_PEAK, (int32_t) depth);
     }
     return true;
 }

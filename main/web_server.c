@@ -10,6 +10,7 @@
 #include "storage.h"
 #include "motion.h"
 #include "capture.h"
+#include "daystat.h"
 #include "stats.h"
 #include "settings.h"
 #include "ha.h"
@@ -3034,6 +3035,15 @@ ROT_OPTIONS
 "$g('dSys').innerHTML="
 "drow('Free heap',Math.round(d.heap/1024)+' KB')+"
 "drow('Min free heap (low-water)',Math.round(d.heapMin/1024)+' KB, '+fmtAge(d.heapMinAgo)+' ago')+"
+"drow('Frame grab, slowest since boot / today',d.grabMax+' / '+d.grabMaxDay+' ms')+"
+"drow('Frame decode, slowest since boot / today',d.decodeMax+' / '+d.decodeMaxDay+' ms')+"
+"drow('Detect cadence, slowest since boot / today',d.loopMax+' / '+d.loopMaxDay+' ms')+"
+"drow('Capture time, slowest since boot / today',d.captureMax+' / '+d.captureMaxDay+' ms')+"
+"drow('Classifier hand-off, slowest since boot / today',d.submitMax+' / '+d.submitMaxDay+' ms')+"
+"drow('Classification queue peak, since boot / today',d.clsQPeak+' / '+d.clsQPeakDay)+"
+"drow('Free heap low-water, today',Math.round(d.heapMinDay/1024)+' KB')+"
+"drow('Today: WiFi reconnects / capture events / motion triggers',d.wifiRecDay+' / '+d.eventsDay+' / '+d.triggersDay)+"
+"drow('Today: camera recoveries / oversized rejections / classification drops',d.camRecDay+' / '+d.rejectedDay+' / '+d.clsDropsDay)+"
 "(d.heapInt!=null?drow('Free internal DRAM',Math.round(d.heapInt/1024)+' KB (largest block '+Math.round(d.heapIntBig/1024)+' KB)',d.heapInt<40960?'bad':(d.heapInt<81920?'':'ok'))+"
 "drow('Free PSRAM',Math.round(d.heapPsram/1024)+' KB (largest block '+Math.round(d.heapPsramBig/1024)+' KB)'):'')+"
 "drow('Uptime',fmtAge(d.uptime))+"
@@ -6289,7 +6299,19 @@ static esp_err_t h_sysinfo(httpd_req_t *req)
 
     /* buf grew with the hardware fragment (v2.76) — snprintf truncates silently,
      * so this must stay ahead of the format above plus hw[]. */
-    char buf[2048];  /* v2.81 added the cam* fields ~130 B; v3.18 the clsQ* set ~60 B */
+    /* static: this handler runs only on the httpd task, and the 1.5.43 maxima and
+     * day totals took the stack copy past what is comfortable. v2.81 added the cam*
+     * fields ~130 B; v3.18 the clsQ* set ~60 B. */
+    static char buf[3072];
+    int32_t gmb = 0, gmd = 0, dmb = 0, dmd = 0, lmb = 0, lmd = 0, cmb = 0, cmd = 0;
+    int32_t smb = 0, smd = 0, qpb = 0, qpd = 0, hmb = 0, hmd = 0;
+    dstat_get(DS_GRAB_MS, &gmb, &gmd);
+    dstat_get(DS_DECODE_MS, &dmb, &dmd);
+    dstat_get(DS_LOOP_MS, &lmb, &lmd);
+    dstat_get(DS_CAPTURE_MS, &cmb, &cmd);
+    dstat_get(DS_SUBMIT_MS, &smb, &smd);
+    dstat_get(DS_QUEUE_PEAK, &qpb, &qpd);
+    dstat_get(DS_HEAP_FREE, &hmb, &hmd);
     int n = snprintf(buf, sizeof(buf),
         "{\"heap\":%lu,\"heapMin\":%lu,\"heapMinAgo\":%lld,"
         "\"heapInt\":%lu,\"heapIntBig\":%lu,\"heapPsram\":%lu,\"heapPsramBig\":%lu,"
@@ -6317,7 +6339,13 @@ static esp_err_t h_sysinfo(httpd_req_t *req)
          * so a "software" reset is provably a guard reboot, not a crash (v2.55). */
         "\"heapIntBig8\":%lu,\"guardReboots\":%lu,\"guardBlock\":%lu,"
         "\"guardFree\":%lu,\"guardUptime\":%lu,"
-        "\"fastLastMs\":%lu,\"fastAvgMs\":%lu%s}",
+        "\"fastLastMs\":%lu,\"fastAvgMs\":%lu,"
+        /* Since-boot and today's worst cases, and today's counts (1.5.43). */
+        "\"grabMax\":%ld,\"grabMaxDay\":%ld,\"decodeMax\":%ld,\"decodeMaxDay\":%ld,"
+        "\"loopMax\":%ld,\"loopMaxDay\":%ld,\"captureMax\":%ld,\"captureMaxDay\":%ld,"
+        "\"submitMax\":%ld,\"submitMaxDay\":%ld,\"clsQPeakDay\":%ld,\"heapMinDay\":%ld,"
+        "\"wifiRecDay\":%lu,\"eventsDay\":%lu,\"triggersDay\":%lu,\"camRecDay\":%lu,"
+        "\"rejectedDay\":%lu,\"clsDropsDay\":%lu%s}",
         (unsigned long) esp_get_free_heap_size(),
         (unsigned long) g_heap_min,
         (long long) ((now_us - g_heap_min_ts_us) / 1000000),
@@ -6363,6 +6391,15 @@ static esp_err_t h_sysinfo(httpd_req_t *req)
         (unsigned long) g_grb_count, (unsigned long) g_grb_block,
         (unsigned long) g_grb_free, (unsigned long) g_grb_uptime,
         (unsigned long) motion_fast_last_ms(), (unsigned long) motion_fast_avg_ms(),
+        (long) gmb, (long) gmd, (long) dmb, (long) dmd,
+        (long) lmb, (long) lmd, (long) cmb, (long) cmd,
+        (long) smb, (long) smd, (long) qpd, (long) hmd,
+        (unsigned long) dstat_total_today(DT_WIFI_REC, g_wifi_disconnect_count),
+        (unsigned long) dstat_total_today(DT_EVENTS, capture_event_count()),
+        (unsigned long) dstat_total_today(DT_TRIGGERS, motion_trigger_count()),
+        (unsigned long) dstat_total_today(DT_CAM_RECOVERIES, camera_recovery_count()),
+        (unsigned long) dstat_total_today(DT_REJECTED, motion_reject_count()),
+        (unsigned long) dstat_total_today(DT_CLS_DROPS, classify_queue_drops()),
         hw);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, buf, json_fit(__func__, n, sizeof(buf)));

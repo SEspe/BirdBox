@@ -28,6 +28,7 @@
 #include "motion.h"
 #include "camera.h"
 #include "capture.h"
+#include "daystat.h"
 #include "settings.h"
 #include "illum.h"
 
@@ -136,6 +137,9 @@ static roi_t    s_roi;                   /* changed-cell bbox of the last trigge
 static volatile bool     s_motion_active = false;
 static volatile uint32_t s_trigger_count = 0;
 static volatile int64_t  s_cooldown_until_us = 0;   /* post-event cool-down end (v2.57) */
+/* Set when a cool-down ends: the next loop gap spans that deliberate pause, so it is
+ * not counted as a detector stall (1.5.44). */
+static volatile bool    s_gap_skip = false;
 static volatile uint32_t s_fast_last_ms = 0;        /* last fast-burst avg inter-frame gap */
 static volatile uint32_t s_fast_avg_ms  = 0;        /* 4-event EMA of it (Debug, v2.60) */
 static volatile uint64_t s_trigger_cells = 0;   /* 8x8 mask of the last trigger's
@@ -230,6 +234,7 @@ static int decode_gray(void)
     int64_t t_g1 = esp_timer_get_time();
     s_grab_ms = (int32_t) ((t_g1 - t_g0) / 1000);
     if (s_grab_ms > s_grab_max) s_grab_max = s_grab_ms;
+    dstat_record_max(DS_GRAB_MS, s_grab_ms);
     if (!fb) return -1;
 
     esp_jpeg_image_cfg_t jcfg = {
@@ -245,6 +250,7 @@ static int decode_gray(void)
     esp_err_t err = esp_jpeg_decode(&jcfg, &out);
     s_dec_ms = (int32_t) ((esp_timer_get_time() - t_d0) / 1000);
     if (s_dec_ms > s_dec_max) s_dec_max = s_dec_ms;
+    dstat_record_max(DS_DECODE_MS, s_dec_ms);
     camera_return(fb);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "detect decode failed: %s", esp_err_to_name(err));
@@ -305,7 +311,11 @@ static bool detect_once(void)
      * samples. Measured here rather than inferred from frame size. */
     static int64_t last_us = 0;
     int64_t now_us = esp_timer_get_time();
-    if (last_us) s_loop_ms = (int32_t) ((now_us - last_us) / 1000);
+    if (last_us && !s_gap_skip) {
+        s_loop_ms = (int32_t) ((now_us - last_us) / 1000);
+        dstat_record_max(DS_LOOP_MS, s_loop_ms);
+    }
+    s_gap_skip = false;
     last_us = now_us;
 
     int avg = decode_gray();
@@ -683,12 +693,14 @@ static void motion_task(void *arg)
             capture_event(s_roi);   /* snapshot the trigger ROI for species ID */
             s_cap_ms = (int32_t) ((esp_timer_get_time() - cap0) / 1000);
             if (s_cap_ms > s_cap_max) s_cap_max = s_cap_ms;
+            dstat_record_max(DS_CAPTURE_MS, s_cap_ms);
             s_motion_active = false;
             /* Publish the cool-down end so the live view can show a countdown
              * (v2.57); the delay itself is unchanged. */
             s_cooldown_until_us = esp_timer_get_time() + (int64_t) g_settings.cooldown_s * 1000000;
             vTaskDelay(pdMS_TO_TICKS((uint32_t) g_settings.cooldown_s * 1000));
             s_cooldown_until_us = 0;
+            s_gap_skip = true;   /* the pause is not a stall: do not count the gap */
             s_have_bg = false;   /* re-baseline: light/scene may have shifted */
         } else {
             vTaskDelay(pdMS_TO_TICKS(DETECT_PERIOD_MS));
