@@ -204,6 +204,9 @@ static const ha_entity_t ENTITIES[] = {
     /* Calls, not frames. The gap between the two IS the crop path's cost, and
      * it is the number that explains an event's time (v3.39). */
     { "cls_calls",    "iNaturalist calls",     NULL,             NULL, "measurement",  true,  false },
+    /* Live-view stream sessions in use (of 2). A trend shows how often a viewer
+     * holds a slot, which is the load the stream puts on the camera path. */
+    { "stream_used",  "Stream sessions active", NULL,            NULL, "measurement",  false, false },
     /* Worst case since boot and worst case today (1.5.43). The since-boot figure
      * says whether a slow frame has ever happened; the day figure says whether
      * today was worse. */
@@ -513,7 +516,7 @@ static void publish_state(void)
         "\"cls_queue\":%u,\"cls_queue_peak\":%u,\"cls_drops\":%lu,"
         "\"detect_ms\":%ld,\"detect_grab_ms\":%ld,\"detect_decode_ms\":%ld,"
         "\"fast_gap_ms\":%lu,\"capture_ms\":%ld,\"sd_read_ms\":%ld,"
-        "\"cls_uploads\":%ld,\"cls_calls\":%ld",
+        "\"cls_uploads\":%ld,\"cls_calls\":%ld,\"stream_used\":%d",
         rssi,
         (unsigned long) esp_get_free_heap_size(),
         (unsigned long) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -547,7 +550,8 @@ static void publish_state(void)
         (long) motion_loop_ms(), (long) motion_grab_ms(), (long) motion_decode_ms(),
         (unsigned long) motion_fast_last_ms(),
         (long) motion_capture_ms(), (long) classify_sd_read_ms(),
-        (long) classify_last_uploads(), (long) classify_last_calls());
+        (long) classify_last_uploads(), (long) classify_last_calls(),
+        web_stream_clients());
     /* An unavailable on-die sensor reports -1000; publishing that would draw a
      * cliff through the HA history graph. Omit the field instead — HA renders a
      * missing value as "unknown", which is what it is. */

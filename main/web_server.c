@@ -6542,6 +6542,9 @@ static volatile otau_state_t s_otau_state = OTAU_IDLE;
  * both into one veto meant a single forgotten browser tab silently disabled
  * night sleep for good, which is how this was found. */
 bool web_server_streaming(void)  { return s_stream_clients > 0; }
+/* Live-view stream sessions in use right now (0..STREAM_MAX_CLIENTS). Published
+ * to Home Assistant as "Stream sessions active" (ha.c). */
+int web_stream_clients(void)     { return s_stream_clients; }
 /* True for BOTH ways firmware arrives. s_otau_state tracks only the from-URL
  * download; a plain POST /ota/upload never touched it, so everything that asks
  * "is an OTA in flight?" answered NO during the most common flash path. Night
