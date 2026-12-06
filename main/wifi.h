@@ -16,6 +16,10 @@ esp_err_t wifi_start(void);
 bool wifi_is_connected(void);
 bool wifi_in_portal_mode(void);
 
+/* Applies g_settings.wifi_tx_qdbm to the radio. Safe before connect and while
+ * connected; the WiFi tab calls it after a change, so no reboot is needed. */
+esp_err_t wifi_apply_tx_power(void);
+
 /* Portal provisioning verification (FSD §4.4): after the user submits new
  * credentials at the first-boot portal, wifi.c connects with them while the
  * SoftAP is still up and reports the DHCP-acquired IP back so the setup page

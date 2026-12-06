@@ -8,7 +8,7 @@
  *    range must not strand itself in portal mode)
  *  - once connected at least once, in-service disconnects retry forever and
  *    never reopen the portal (RemoteStart v1.25 lesson)
- *  - WIFI_PS_NONE + max TX power (v1.32 lesson: modem-sleep latency ruins
+ *  - WIFI_PS_NONE + the chosen TX power step (default full; §4.9) (v1.32 lesson: modem-sleep latency ruins
  *    HTTP, and a camera stream is even more sensitive than a dashboard)
  *  - boot button (GPIO0) held ≥ 5 s at power-up erases stored credentials */
 #include "wifi.h"
@@ -757,7 +757,7 @@ esp_err_t wifi_start(void)
         ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
         /* Best-effort: the real ceiling is module-dependent, a rejected value
          * just leaves the IDF default. */
-        esp_err_t txp = esp_wifi_set_max_tx_power(84);
+        esp_err_t txp = wifi_apply_tx_power();
         if (txp != ESP_OK) ESP_LOGW(TAG, "set_max_tx_power: %s", esp_err_to_name(txp));
 
         /* Boot order (FSD §4.7, v3.87): the strongest stored network first,
@@ -830,6 +830,11 @@ esp_err_t wifi_start(void)
 
 bool wifi_is_connected(void)   { return s_connected; }
 bool wifi_in_portal_mode(void) { return s_portal_mode; }
+
+esp_err_t wifi_apply_tx_power(void)
+{
+    return esp_wifi_set_max_tx_power(g_settings.wifi_tx_qdbm);
+}
 
 wifi_portal_state_t wifi_portal_status(char *ip_out, size_t len)
 {

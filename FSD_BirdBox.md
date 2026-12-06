@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.96
+**Version:** 3.98
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -310,6 +310,14 @@ The unit runs an mDNS responder (`espressif/mdns`) once STA-connected, so the UI
 - **Best-effort:** mDNS start failure logs a warning and never blocks bringup; the IP path is unaffected. Not started in portal mode (the portal has its own fixed `192.168.4.1`).
 - **Scope caveat (by design of mDNS):** name resolution is same-subnet multicast; a client on a different subnet needs the router to reflect mDNS, or uses the IP / router DNS name. Client support: Windows 10+, macOS, iOS, Android 12+ resolve `.local`; older Android may not.
 
+### 4.9 Radio power
+
+The WiFi tab has a **Radio Power** control that sets the station's maximum transmit power. The choices are **Full (21 dBm, default)**, **17 dBm**, **13 dBm**, **10 dBm** and **7 dBm**, stored as the setting `wifi_tx_qdbm` (esp_wifi units of quarter-dBm: 84, 68, 52, 40, 28). A value outside that list is ignored at load and refused by the API.
+
+- **Why it exists:** each radio transmit draws a current spike. On a supply that sags under that spike, the link stalls and retries, which shows as slow round trips with a strong signal and no disconnects. A lower step reduces the spike at the cost of range, so the control is the field test for that failure.
+- **Effect:** applied at boot from the setting, and immediately on change (`POST /api/wifipower`, form field `txpow=`). It does not reboot and does not drop the connection. The WiFi tab shows the saved step, and `GET /api/wificfg` reports it as `txPow`.
+- **Default:** Full. A box is never moved off full power unless the operator selects a lower step.
+
 ---
 
 ## 5. Web UI
@@ -360,6 +368,7 @@ All UI data flows through JSON endpoints, so the device is scriptable/integrable
 | `/api/ha-status` | GET | Live state of the Home Assistant MQTT client: enabled, connected, updates sent, last error (§13) |
 | `/api/night` | GET / POST | Night-sleep state (mode, asleep, seconds asleep, last luma); POST wakes now and holds off re-sleeping (§14) |
 | `/api/ipconfig`, `/api/ipconfig/save` | GET / POST | DHCP/static IP (RemoteStart design) |
+| `/api/wifipower` | POST | Radio transmit power step, form `txpow=` (84/68/52/40/28), applied at once (§4.9) |
 | `/api/reboot` | POST | Reboot |
 | `/stream` | GET | MJPEG live stream |
 | `/captures/...` | GET | Static serving of stored JPEGs from SD |

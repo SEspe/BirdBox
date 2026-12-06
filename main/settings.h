@@ -223,6 +223,11 @@ typedef struct {
                                        default 10. Dawn takes ~30 min, so this
                                        catches it well inside the useful window
                                        at a ~0.3 %% camera duty cycle */
+    /* ── Radio power (FSD §4.9, WiFi tab). Maximum station transmit power in
+     * esp_wifi units of quarter-dBm: 84 = 21 dBm, the full default. A lower
+     * step cuts the current spikes of each transmit, which is what stalls a
+     * box on a weak supply. Only the values in WIFI_TX_QDBM_STEPS are valid. */
+    uint8_t  wifi_tx_qdbm;
     /* ── Home Assistant reporting over MQTT (FSD §13, Settings → System
      * Monitoring). Opt-in and inert when off: with ha_enabled clear, ha.c
      * creates no client, spawns no task and opens no socket. */
@@ -264,6 +269,12 @@ extern settings_t g_settings;
 
 esp_err_t settings_load(void);   /* NVS -> g_settings, defaults if absent */
 esp_err_t settings_save(void);
+
+/* Radio power steps (quarter-dBm) offered on the WiFi tab, full first. */
+#define WIFI_TX_QDBM_FULL   84
+#define WIFI_TX_QDBM_STEPS  { 84, 68, 52, 40, 28 }   /* 21, 17, 13, 10, 7 dBm */
+/* True when v is one of the offered steps. */
+bool settings_tx_power_valid(uint8_t v);
 
 /* Full factory reset (FSD §5): erase the ENTIRE NVS namespace — settings, the
  * stored iNat/cloud credentials, AND the WiFi credentials + static-IP block,
