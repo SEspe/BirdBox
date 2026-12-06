@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.99
+**Version:** 3.100
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -482,6 +482,10 @@ box being present); the state message is **not** retained, so a restarting HA is
 never handed a stale reading as if it were current. All entities carry one
 device block and collapse into a single **BirdBox** device whose configuration
 URL links back to the box's own web UI.
+
+**Stream sessions.** The state message carries the number of live-view stream
+sessions in use (`stream_used`, out of two), published as the **Stream sessions
+active** entity, so a trend shows how often a viewer holds a slot.
 
 **Update model.** One state topic for the whole box, not one per entity: every
 entity's discovery config points at the same topic and selects its own field

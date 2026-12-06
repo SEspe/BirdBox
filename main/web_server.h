@@ -24,4 +24,6 @@ float web_soc_temp_c(void);
  * a stream ending, and letting one attached browser tab veto sleep outright
  * means a forgotten tab silently disables the feature. */
 bool web_server_streaming(void);
+/* Number of live-view stream sessions in use right now. */
+int web_stream_clients(void);
 bool web_server_ota_active(void);
