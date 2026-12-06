@@ -47,5 +47,6 @@ unsigned    ha_publish_count(void);
  * without this there is no way to tell a filter that is not filtering from a
  * tombstone that is not landing. */
 uint32_t    ha_visits_total(void);
+uint32_t    ha_visits_today(void);   /* today's visits, from the visit log (1.5.45) */
 uint32_t    ha_false_pos(void);
 
