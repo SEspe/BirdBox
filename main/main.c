@@ -158,7 +158,8 @@ static void housekeeping_task(void *arg)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "%s v%s starting", FIRMWARE_NAME, FIRMWARE_VERSION);
+    ESP_LOGI(TAG, "%s v%s%s%s starting", FIRMWARE_NAME, FIRMWARE_VERSION,
+             FIRMWARE_PROTO[0] ? " proto " : "", FIRMWARE_PROTO);
 
     /* NVS — required by WiFi and settings */
     esp_err_t err = nvs_flash_init();

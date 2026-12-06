@@ -1,6 +1,7 @@
 #include "capture.h"
 #include "storage.h"
 #include "classify.h"
+#include "daystat.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -102,6 +103,7 @@ void capture_event_finish(int frames, int fast_count, const char *first_path)
                                        fast_count, ts, frames, first_path);
     s_submit_ms = (int32_t) ((esp_timer_get_time() - sub0) / 1000);
     if (s_submit_ms > s_submit_max) s_submit_max = s_submit_ms;
+    dstat_record_max(DS_SUBMIT_MS, s_submit_ms);
     if (!queued) {
         char line[200];
         snprintf(line, sizeof(line), "%s,unclassified,0,%d,%s,,,,", ts, frames, first_path);

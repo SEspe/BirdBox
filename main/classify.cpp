@@ -18,6 +18,7 @@
 extern "C" {          /* C headers without their own __cplusplus guards */
 #include "settings.h"
 #include "storage.h"
+#include "daystat.h"
 #include "target_species.h"
 }
 
@@ -335,6 +336,46 @@ static bool cloud_event(const cls_job_t *job, classify_result_t *out, roi_t *win
  * (v2.33, lowered 90→75 v2.34.) */
 #define INAT_SOLO_ACCEPT_PCT 75
 
+/* Daily iNaturalist counters (1.5.40): calls, uploads, events and declines for
+ * the current local day. Counted only once the clock is synced; a pre-SNTP clock
+ * files under an empty day name rather than a 1970 date. Kept in RAM, so they
+ * restart at boot. */
+typedef struct { char day[12]; uint32_t calls, uploads, events, declined; } inat_day_t;
+static inat_day_t s_inat_day = { "", 0, 0, 0, 0 };
+static void inat_day_touch(void)
+{
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    char d[12] = "";
+    if (tmv.tm_year + 1900 >= 2020) strftime(d, sizeof(d), "%Y-%m-%d", &tmv);
+    if (strcmp(d, s_inat_day.day) != 0) {
+        strlcpy(s_inat_day.day, d, sizeof(s_inat_day.day));
+        s_inat_day.calls = 0;
+        s_inat_day.uploads = 0;
+        s_inat_day.events = 0;
+        s_inat_day.declined = 0;
+    }
+}
+static void inat_count_call(void)   { inat_day_touch(); s_inat_day.calls++; }
+static void inat_count_upload(void) { inat_day_touch(); s_inat_day.uploads++; }
+static void inat_count_event(bool declined)
+{
+    inat_day_touch();
+    s_inat_day.events++;
+    if (declined) s_inat_day.declined++;
+}
+void classify_inat_daily(char *day, size_t dlen, uint32_t *calls, uint32_t *uploads,
+                         uint32_t *events, uint32_t *declined)
+{
+    inat_day_touch();
+    strlcpy(day, s_inat_day.day, dlen);
+    *calls = s_inat_day.calls;
+    *uploads = s_inat_day.uploads;
+    *events = s_inat_day.events;
+    *declined = s_inat_day.declined;
+}
+
 /* Score one frame with iNat, best-of whole-vs-crop (v2.31). Always scores the
  * whole frame; when detect_zoom is on and the frame has a motion ROI, also scores
  * a native-res crop centred on the bird (classify_crop_jpeg) and keeps the more
@@ -352,6 +393,7 @@ static esp_err_t score_frame_best(const char *full, roi_t roi, classify_result_t
     if (!buf) return ESP_FAIL;
 
     s_last_calls = s_last_calls + 1;
+    inat_count_call();
     esp_err_t e = inat_classify_jpeg(buf, len, r);
     if (e == ESP_OK && r->latin[0] == '\0' &&
         g_settings.detect_zoom && !roi_is_empty(roi)) {
@@ -359,6 +401,7 @@ static esp_err_t score_frame_best(const char *full, roi_t roi, classify_result_t
         if (classify_crop_jpeg(buf, len, roi, &cj, &cl) == ESP_OK && cj) {
             classify_result_t rc;
             s_last_calls = s_last_calls + 1;
+            inat_count_call();
             if (inat_classify_jpeg(cj, cl, &rc) == ESP_OK && result_better(&rc, r)) {
                 ESP_LOGI(TAG, "crop beat whole: %s %u%% > %s %u%%",
                          rc.species, rc.confidence_pct, r->species, r->confidence_pct);
@@ -441,6 +484,7 @@ static bool inat_event(const cls_job_t *job, classify_result_t *out, roi_t *win,
     auto score_range = [&](int lo, int hi) {
         for (int i = lo; i < hi; i++) {
             s_last_uploads = s_last_uploads + 1;   /* ++ on volatile: C++26 */
+            inat_count_upload();
             char full[128];
             snprintf(full, sizeof(full), STORAGE_MOUNT_POINT "%s", job->paths[i]);
             classify_result_t r;
@@ -653,8 +697,10 @@ static void classify_task(void *arg)
             roi_t iw = roi_none();
             int   isc = 0;
             char  ibest[96] = "";
-            if (inat_event(&job, &ir, &iw, &isc, pf_detail, sizeof(pf_detail),
-                           ibest, sizeof(ibest))) {
+            bool inat_ok = inat_event(&job, &ir, &iw, &isc, pf_detail, sizeof(pf_detail),
+                                      ibest, sizeof(ibest));
+            inat_count_event(!inat_ok);
+            if (inat_ok) {
                 best = ir; win = iw; scored = isc;
                 strlcpy(best_file, ibest, sizeof(best_file));
                 have_best = true; source = "inatcv";
@@ -1137,6 +1183,7 @@ bool classify_submit_event(const char (*paths)[96], const roi_t *rois,
     {
         UBaseType_t depth = uxQueueMessagesWaiting(s_jobq);
         if (depth > s_q_peak) s_q_peak = (uint16_t) depth;
+        dstat_record_max(DS_QUEUE_PEAK, (int32_t) depth);
     }
     return true;
 }

@@ -20,6 +20,12 @@
 
 static const char *TAG = "camera";
 
+/* OV3660 XCLK for the re-init. 16 MHz matches the JPEG PLL the OV3660 driver
+ * tunes for (1.5.39). */
+#ifndef CAM_OV3660_XCLK_HZ
+#define CAM_OV3660_XCLK_HZ 16000000
+#endif
+
 static bool s_available = false;
 
 /* ── Watchdog state (FSD §3.5) ──────────────────────────────────────────────
@@ -348,15 +354,15 @@ static esp_err_t camera_hw_init(void)
     sensor_t *sen = esp_camera_sensor_get();
     if (sen && sen->id.PID == 0x3660) {
         esp_camera_deinit();
-        cfg.xclk_freq_hz = 16000000;
+        cfg.xclk_freq_hz = CAM_OV3660_XCLK_HZ;
         cfg.frame_size   = RES[idx].fs;
         err = esp_camera_init(&cfg);
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "OV3660 re-init at 16 MHz failed (%s)", esp_err_to_name(err));
+            ESP_LOGE(TAG, "OV3660 re-init at %d MHz failed (%s)", (int)(CAM_OV3660_XCLK_HZ / 1000000), esp_err_to_name(err));
             s_active_idx = CAMERA_RES_NONE;
             return err;
         }
-        ESP_LOGI(TAG, "OV3660 re-initialised at 16 MHz XCLK");
+        ESP_LOGI(TAG, "OV3660 re-initialised at %d MHz XCLK", (int)(CAM_OV3660_XCLK_HZ / 1000000));
     }
     s_active_idx = idx;
     if (idx != res_idx())
