@@ -80,7 +80,16 @@ settings_t g_settings = {
     .sleep_mode         = 1,    /* pause detection in the dark (§14, v3.71). The web UI, OTA and HA
                                  * stay up; on by default since v3.71 */
     .sleep_probe_min    = 10,
+    .wifi_tx_qdbm      = 84,   /* full power, 21 dBm (§4.9) */
 };
+
+bool settings_tx_power_valid(uint8_t v)
+{
+    static const uint8_t steps[] = WIFI_TX_QDBM_STEPS;
+    for (size_t i = 0; i < sizeof(steps); i++)
+        if (steps[i] == v) return true;
+    return false;
+}
 
 esp_err_t settings_load(void)
 {
@@ -176,6 +185,7 @@ esp_err_t settings_load(void)
     nvs_get_str(h, "s_hapass", g_settings.ha_pass, &l);
     if (nvs_get_u8 (h, "s_slpmode", &u8) == ESP_OK && u8 <= 2) g_settings.sleep_mode = u8;
     if (nvs_get_u16(h, "s_slpprobe", &u16) == ESP_OK && u16 > 0) g_settings.sleep_probe_min = u16;
+    if (nvs_get_u8 (h, "s_txpow", &u8) == ESP_OK && settings_tx_power_valid(u8)) g_settings.wifi_tx_qdbm = u8;
     /* "s_inat"/"s_inatv" (the periodic re-scan) are no longer read — v2.91. Any
      * value a device already has in NVS is simply left there, inert. */
     nvs_close(h);
@@ -242,6 +252,7 @@ esp_err_t settings_save(void)
     nvs_set_str(h, "s_hapass", g_settings.ha_pass);
     nvs_set_u8 (h, "s_slpmode", g_settings.sleep_mode);
     nvs_set_u16(h, "s_slpprobe", g_settings.sleep_probe_min);
+    nvs_set_u8 (h, "s_txpow", g_settings.wifi_tx_qdbm);
     err = nvs_commit(h);
     nvs_close(h);
     ESP_LOGI(TAG, "settings saved");

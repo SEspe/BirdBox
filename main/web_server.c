@@ -1248,6 +1248,16 @@ ROT_OPTIONS
 "<p class='sts'>Saving reboots the device to apply. If a static IP is unreachable afterward, "
 "plug the unit in, wait about 1 s, then hold the BOOT button about 8 s to reset WiFi + IP settings.</p>"
 "<button class='act' type='submit'>Save &amp; Apply</button></form>"
+"<h3 class='sh'>Radio Power</h3>"
+"<p class='sts'>Lower transmit power cuts the current spike each transmit draws. Try a lower step on a box whose link stalls while its supply sags; full power gives the most range. Applies at once, no reboot.</p>"
+"<select class='wi' id='txPow'>"
+"<option value='84'>Full (21 dBm, default)</option>"
+"<option value='68'>17 dBm</option>"
+"<option value='52'>13 dBm</option>"
+"<option value='40'>10 dBm</option>"
+"<option value='28'>7 dBm</option></select>"
+"<button class='act' onclick='txPowSave()'>Apply</button>"
+"<div class='sts' id='txPowSts'></div>"
 "<h3 class='sh'>Device</h3>"
 "<button class='act' onclick='rebootDev()'>&#128260; Reboot Now</button>"
 "</div>"
@@ -2430,10 +2440,16 @@ ROT_OPTIONS
 "d.onclick=function(){$g(sidId).value=n.ssid;};"
 "c.appendChild(d);});}).catch(function(){st.textContent='Scan failed';});}"
 "function wfCfg(){fetch('/api/wificfg').then(r=>r.json()).then(function(c){"
+"if(c.txPow)$g('txPow').value=c.txPow;"
 "$g('wfConn').textContent='Connected to: '+(c.connected||'\\u2014')"
 "+'  \\u2022  IP: '+(c.ip||'\\u2014')"
 "+'  \\u2022  Primary: '+(c.primary||'not set')"
 "+'  \\u2022  Alt1: '+(c.alt||'not set');}).catch(function(){});}"
+"function txPowSave(){var s=$g('txPow'),t=s.options[s.selectedIndex].text,m=$g('txPowSts');"
+"m.textContent='Applying...';"
+"fetch('/api/wifipower',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'txpow='+s.value})"
+".then(r=>r.json()).then(function(o){m.textContent=o.ok?'Applied: '+t:'Not applied';})"
+".catch(function(){m.textContent='Not applied: no reply';});}"
 "function rebootDev(){if(confirm('Reboot BirdBox?'))"
 "fetch('/api/reboot',{method:'POST'}).then(()=>alert('Rebooting\\u2026'));}"
 "function $g(i){return document.getElementById(i)}"
@@ -3586,9 +3602,37 @@ static esp_err_t h_wificfg(httpd_req_t *req)
 
     char buf[320];   /* two 69-char SSIDs + the IP: 256 clipped in the worst case */
     int n = snprintf(buf, sizeof(buf),
-        "{\"primary\":\"%s\",\"alt\":\"%s\",\"connected\":\"%s\",\"ip\":\"%s\"}", p, a, c, ip);
+        "{\"primary\":\"%s\",\"alt\":\"%s\",\"connected\":\"%s\",\"ip\":\"%s\",\"txPow\":%u}",
+        p, a, c, ip, (unsigned) g_settings.wifi_tx_qdbm);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, buf, json_fit(__func__, n, sizeof(buf)));
+    return ESP_OK;
+}
+
+/* POST /api/wifipower — sets the radio power step (FSD §4.9) and applies it at
+ * once. Form field txpow= holds the quarter-dBm value (84, 68, 52, 40 or 28).
+ * No reboot: the radio keeps its connection while the power changes. */
+static esp_err_t h_wifipow_save(httpd_req_t *req)
+{
+    char body[32] = {0};
+    int  len = MIN(req->content_len, (int) sizeof(body) - 1);
+    if (len > 0) httpd_req_recv(req, body, len);
+    char v[8] = "";
+    form_field(body, "txpow=", v, sizeof(v));
+    int q = atoi(v);
+    httpd_resp_set_type(req, "application/json");
+    if (q <= 0 || q > 255 || !settings_tx_power_valid((uint8_t) q)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"bad power step\"}");
+        return ESP_OK;
+    }
+    g_settings.wifi_tx_qdbm = (uint8_t) q;
+    esp_err_t err = settings_save();
+    esp_err_t txe = wifi_apply_tx_power();
+    char out[64];
+    snprintf(out, sizeof(out), "{\"ok\":%s,\"txPow\":%d}",
+             (err == ESP_OK && txe == ESP_OK) ? "true" : "false", q);
+    httpd_resp_sendstr(req, out);
     return ESP_OK;
 }
 
@@ -7645,6 +7689,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/portal-confirm", .method = HTTP_POST, .handler = h_portal_confirm },
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = h_scan       },
         { .uri = "/api/wificfg", .method = HTTP_GET,  .handler = h_wificfg    },
+        { .uri = "/api/wifipower", .method = HTTP_POST, .handler = h_wifipow_save },
         { .uri = "/api/stats/best", .method = HTTP_GET, .handler = h_stats_best },
         { .uri = "/api/coredump", .method = HTTP_GET,  .handler = h_coredump },
         { .uri = "/api/coredump/erase", .method = HTTP_POST, .handler = h_coredump_erase },
