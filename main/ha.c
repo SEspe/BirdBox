@@ -100,6 +100,9 @@ static const ha_entity_t ENTITIES[] = {
      * confidence attached as attributes (see publish_discovery). */
     { "visits",       "Bird visits",           NULL,             "visits", "total_increasing", false, false },
     { "triggers",     "Motion triggers today", NULL,             NULL,  "measurement",  false, false },
+    /* Today's bird visits (1.5.45): the day count of the same visit log that the
+     * total above comes from. It resets at local midnight, so it is a measurement. */
+    { "visits_today", "Bird visits today",     NULL,             "visits", "measurement", true, false },
     /* The last IDENTIFIED bird — an unclassified visit leaves it as it was,
      * so the name says so; the visits trend carries each visit's own result. */
     { "species",      "Last identified species", NULL,           NULL,  NULL,           false, false },
@@ -297,6 +300,7 @@ static int jcat(char *buf, size_t cap, int n, const char *fmt, ...)
  * discovery configs are retained on the broker, so HA replays them forever
  * otherwise. That is all the species scan below still does. */
 static uint32_t s_visits_total;   /* cumulative bird visits, from the visit log */
+static uint32_t s_visits_today;   /* today's bird visits, from the same log (1.5.45) */
 static uint32_t s_false_pos;
 static int64_t  s_sp_next_us;     /* 0 = due now */
 static uint32_t s_visit_seen;     /* classify_last_visit() sequence last counted */
@@ -390,6 +394,21 @@ static void species_refresh(void)
          * rather than counted in RAM — which is also what makes it pick up
          * Gallery relabels, and what lets it be an honest total_increasing. */
         s_visits_total = st->total;
+
+        /* Today's visits: the same log, read for the local day only. Stats caches
+         * a day that has not changed, so this costs little on each refresh. Zero
+         * before the clock is set, rather than a count filed under 1970. */
+        s_visits_today = 0;
+        time_t vnow = time(NULL);
+        struct tm vtm;
+        localtime_r(&vnow, &vtm);
+        if (vtm.tm_year + 1900 >= 2020) {
+            char vday[11];
+            strftime(vday, sizeof(vday), "%Y-%m-%d", &vtm);
+            stats_t *vt = calloc(1, sizeof(stats_t));
+            if (vt && stats_collect_scoped(vt, vday) == ESP_OK) s_visits_today = vt->total;
+            free(vt);
+        }
 
         /* Sweep away the per-species entities from the previous design. The
          * box only ever announced species present in this log, so the log is a
@@ -590,8 +609,9 @@ static void publish_state(void)
      * never sees them, so every species entity reads "unknown" while all the
      * older ones show values. That asymmetry is the tell — a genuinely
      * malformed document would take them ALL to unknown at once. */
-    n = jcat(buf, sizeof(buf), n, ",\"false_pos\":%lu,\"visits\":%lu",
-             (unsigned long) s_false_pos, (unsigned long) s_visits_total);
+    n = jcat(buf, sizeof(buf), n, ",\"false_pos\":%lu,\"visits\":%lu,\"visits_today\":%lu",
+             (unsigned long) s_false_pos, (unsigned long) s_visits_total,
+             (unsigned long) s_visits_today);
 
     /* The latest visit's OWN outcome, for the visits trend's attributes.
      * Not "species": that is the last identification, which an unclassified
@@ -841,6 +861,7 @@ void ha_apply(void)
 }
 
 uint32_t    ha_visits_total(void)  { return s_visits_total; }
+uint32_t    ha_visits_today(void)  { return s_visits_today; }
 uint32_t    ha_false_pos(void)     { return s_false_pos; }
 
 bool        ha_enabled(void)       { return g_settings.ha_enabled && g_settings.ha_host[0]; }
