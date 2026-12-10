@@ -221,3 +221,8 @@ esp_err_t storage_sd_selftest(sd_test_t *out);
 
 /* The last result this boot, or NULL if the test has not been run. */
 const sd_test_t *storage_sd_selftest_last(void);
+
+/* Copies /log/sdhealth.csv into a NUL-terminated PSRAM buffer for download.
+ * On ESP_OK the caller frees *out. ESP_ERR_NOT_FOUND when no run is recorded
+ * yet; ESP_ERR_INVALID_STATE with no card mounted. */
+esp_err_t storage_sd_health_read(char **out, size_t *len);

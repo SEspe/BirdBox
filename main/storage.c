@@ -1235,6 +1235,51 @@ static bool      s_sdt_valid;
 
 const sd_test_t *storage_sd_selftest_last(void) { return s_sdt_valid ? &s_sdt : NULL; }
 
+/* The health log is one short row per manual run, so it stays far below this.
+ * Past the cap the newest rows are kept, cut at a line boundary. */
+#define SDH_MAX_BYTES (256u * 1024u)
+
+esp_err_t storage_sd_health_read(char **out, size_t *len)
+{
+    *out = NULL;
+    *len = 0;
+    if (!s_sd_present) return ESP_ERR_INVALID_STATE;
+
+    /* Held across the copy so a run cannot append mid-read. The copy is small
+     * and lands in PSRAM, so the lock is only ever held for a few milliseconds. */
+    xSemaphoreTake(s_write_mtx, portMAX_DELAY);
+    esp_err_t rc = ESP_ERR_NOT_FOUND;
+    FILE *h = fopen(STORAGE_MOUNT_POINT "/log/sdhealth.csv", "rb");
+    if (h) {
+        fseek(h, 0, SEEK_END);
+        long size  = ftell(h);
+        long start = 0;
+        if (size > (long) SDH_MAX_BYTES) start = size - (long) SDH_MAX_BYTES;
+        fseek(h, start, SEEK_SET);
+        size_t want = (size_t) (size - start);
+        char *buf = heap_caps_malloc(want + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (buf) {
+            size_t got = fread(buf, 1, want, h);
+            size_t off = 0;
+            if (start > 0) {
+                char *nl = memchr(buf, '\n', got);
+                off = nl ? (size_t) (nl - buf) + 1 : got;
+            }
+            size_t keep = got - off;
+            memmove(buf, buf + off, keep);
+            buf[keep] = '\0';
+            *out = buf;
+            *len = keep;
+            rc = ESP_OK;
+        } else {
+            rc = ESP_ERR_NO_MEM;
+        }
+        fclose(h);
+    }
+    xSemaphoreGive(s_write_mtx);
+    return rc;
+}
+
 /* Pattern is position-dependent so a verify failure localises: a card that
  * returns a stale or duplicated sector fails here, which a constant fill would
  * not catch. */

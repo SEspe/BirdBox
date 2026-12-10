@@ -83,7 +83,7 @@ the cert-bundle DRAM leak (the ~107 min reboot cycle) is fixed by cert-pinning
       *(update available v1.3.0)*, updated from the OTA tab.
 
 ## Added 2026-10-01 (1.1.1, the SD self-test)
-- [ ] **`/log/sdhealth.csv` cannot be read without pulling the card.** The SD
+- [x] **`/log/sdhealth.csv` cannot be read without pulling the card.** Done in 1.5.50: `GET /api/sdhealth` and a Maintenance button. The original note follows. The SD
       self-test appends a row per run precisely so a single reading becomes a
       trend, but there is no route serving `/log/*` - only `/captures/*` - so the
       history the feature writes is invisible from the UI. Either serve the last
