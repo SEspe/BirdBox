@@ -1,6 +1,6 @@
 # Functional Specification Document
 ## BirdBox — WiFi Nest Box / Feeder Camera with AI Species Identification
-**Version:** 3.102
+**Version:** 3.103
 This is **the clean, current specification**: what the device is required to do,
 stated in the present tense.
 
@@ -386,6 +386,7 @@ No authentication in v1 (LAN-only device, same posture as RemoteStart); an optio
 ## 7. Storage
 
 - **microSD (FAT32)**: captures (`/captures/YYYY-MM-DD/`), visit logs (`/log/visits-YYYY-MM.csv`), optional model file (`/model/`). The device boots and runs without an SD card — live view still works; capture/history features show a clear "no SD card" state instead of failing silently.
+- **The card can be backed up over HTTP, without pulling it.** `GET /api/backup/logs` streams the whole `/log` folder, and `GET /api/backup/captures?day=YYYY-MM-DD` streams one day of captures, each as a plain USTAR tar (captures are already compressed JPEGs, so nothing is compressed). Files go out one at a time, header then bytes then padding, in fixed-size chunks, so nothing is buffered whole. The SD writer lock is not held across the transfer, so a slow client never stalls capture or classification; the cost is that a file being written during the copy may be captured in an intermediate state, and the archive stays well formed regardless. The backup only reads, and the Maintenance tab has the buttons. For a full archive of a large card, a card reader is faster than the Wi-Fi path, and the card is the authoritative copy.
 - **NVS**: WiFi credentials, IP config, all §5 settings, favorite-species list.
 - SD writes are sequenced through a single writer task (camera capture, log append and HTTP static serving must not interleave mid-file).
 - On a 1-bit SDMMC bus the board map may name a **DAT3 pull-up pin**, which the mount pulls high before probing. The card latches DAT3 at reset to choose SD or SPI mode, and the IDF driver only pulls up CMD and D0 below a 4-bit width, so a floating DAT3 can leave a perfectly good card refusing `send_op_cond` — which presents as an empty slot, not as an error. The pin is named per board because it is only safe to drive where the wiring says so.

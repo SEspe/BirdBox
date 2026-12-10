@@ -26,6 +26,7 @@
 #include "update_check.h"
 #include "csv_field.h"
 #include "focus_core.h"      /* manual-focus sharpness score (v3.81) */
+#include "tar_core.h"        /* USTAR headers for the SD backup downloads (v3.103) */
 #include "thermal_core.h"    /* chip temperature levels with hysteresis (v3.85) */
 #include "img_converters.h"  /* fmt2jpg — encode the focus crop */
 #include "jpeg_decoder.h"    /* esp_jpeg — decode the full frame for the crop */
@@ -1166,6 +1167,10 @@ ROT_OPTIONS
 "<button class='act' style='margin:0' onclick='sdTest()'>&#128190; Run SD card test</button>"
 "<a class='act' style='margin:0' href='/api/sdhealth' download='sdhealth.csv'>&#128229; Download SD health log</a>"
 "<span class='sts' id='sdtSts' style='margin:0'></span></div>"
+"<div class='gbar'>"
+"<a class='act' style='margin:0' href='/api/backup/logs' download='birdbox-logs.tar'>&#128230; Back up logs</a>"
+"<input type='date' id='bkDayIn' style='margin:0'>"
+"<button class='act' style='margin:0' onclick='bkDayGo()'>&#128230; Back up captures for one day</button></div>"
 "<div class='sts' id='sdtRes'></div>"
 "<h3 class='sh'>Factory reset</h3>"
 /* Deliberately three plain paragraphs rather than one with inline <b>: the i18n
@@ -1408,6 +1413,7 @@ ROT_OPTIONS
 "if(!g_nbBound){var gg=$g('grid');if(gg){gg.addEventListener('dblclick',nbDbl);g_nbBound=true;}}}"
 "if(id==='statsp')loadStats();"
 "if(id==='setp')stLoad();"
+"function bkDayGo(){var v=$g('bkDayIn').value;if(v)location.href='/api/backup/captures?day='+encodeURIComponent(v);}"
 "function sdTest(){var b=$g('sdtSts'),r=$g('sdtRes');"
 "b.textContent='running…';r.textContent='';"
 "fetch('/api/sdtest',{method:'POST'}).then(x=>x.json()).then(j=>{"
@@ -3135,7 +3141,7 @@ ROT_OPTIONS
  * even though it is the good outcome: it is the only trace that the box spent
  * time reporting a camera fault it did not have. */
 "+((d.camFaultClears||0)?drow('Camera fault self-cleared',d.camFaultClears+'\\u00d7 (a real frame disproved the fault)','ok'):'')"
-":drow('Status','no camera','bad');"
+":(window.g_asleep?drow('Status','asleep for the night (powered down)','ok'):drow('Status','no camera','bad'));"
 /* Species ID card, reworked for the iNat-only world (v2.71): the region row
  * shows the REAL Norway allowlist (species_in_region, 147 entries), the vocab
  * row is honest about what the 31 is, and Last classification is the timed
@@ -7587,6 +7593,155 @@ static esp_err_t h_sdtest(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* ── SD backup downloads (FSD §7) ──────────────────────────────────────────
+ * GET /api/backup/logs and GET /api/backup/captures?day=YYYY-MM-DD stream a
+ * plain USTAR archive of the card's log folder or one day's captures. Captures
+ * are JPEGs already, so there is no compression step, and nothing is buffered
+ * beyond one chunk: each file goes out as header, bytes, padding.
+ *
+ * The SD writer lock is NOT held here. Holding it for a network transfer would
+ * stall every capture and classification behind a slow client, so the archive
+ * can be a moment out of step with a file being written: a file that shrinks
+ * mid-read is zero-filled to its header size, one that grows is cut at it, so
+ * the archive stays well formed either way. Only reads happen, so a backup can
+ * never change the card. */
+#define BK_CHUNK (16u * 1024u)
+
+typedef struct {
+    httpd_req_t *req;
+    uint8_t     *buf;
+} bk_ctx_t;
+
+static bool bk_send(bk_ctx_t *c, const void *p, size_t n)
+{
+    return httpd_resp_send_chunk(c->req, (const char *) p, n) == ESP_OK;
+}
+
+/* Returns false only when the client went away (the send failed). */
+static bool bk_file(bk_ctx_t *c, const char *fs_path, const char *arc_name)
+{
+    struct stat st;
+    if (stat(fs_path, &st) != 0 || !S_ISREG(st.st_mode)) return true;
+
+    uint8_t hdr[TAR_BLOCK];
+    if (tar_header(hdr, arc_name, (uint64_t) st.st_size, (uint64_t) st.st_mtime) != 0)
+        return true;                       /* name the archive cannot carry: skip */
+    if (!bk_send(c, hdr, TAR_BLOCK)) return false;
+
+    FILE *f = fopen(fs_path, "rb");
+    uint64_t left = (uint64_t) st.st_size;
+    while (left > 0) {
+        size_t want = left < BK_CHUNK ? (size_t) left : BK_CHUNK;
+        size_t got  = f ? fread(c->buf, 1, want, f) : 0;
+        if (got < want) memset(c->buf + got, 0, want - got);
+        if (!bk_send(c, c->buf, want)) {
+            if (f) fclose(f);
+            return false;
+        }
+        left -= want;
+    }
+    if (f) fclose(f);
+
+    size_t pad = tar_pad((uint64_t) st.st_size);
+    if (pad) {
+        memset(c->buf, 0, pad);
+        if (!bk_send(c, c->buf, pad)) return false;
+    }
+    return true;
+}
+
+/* Streams every regular file under dir_fs as arc_prefix/<name>. Descends
+ * `depth` levels into subfolders: the captures layout is captures/<day>/<hour>/
+ * <file>, so a day needs one level. Skips the transient *.tmp files. */
+static bool bk_dir(bk_ctx_t *c, const char *dir_fs, const char *arc_prefix, int depth)
+{
+    DIR *d = opendir(dir_fs);
+    if (!d) return true;
+    bool ok = true;
+    struct dirent *e;
+    while (ok && (e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        if (strstr(e->d_name, ".tmp")) continue;
+
+        char fs[320], arc[320];
+        snprintf(fs,  sizeof(fs),  "%s/%s", dir_fs, e->d_name);
+        snprintf(arc, sizeof(arc), "%s/%s", arc_prefix, e->d_name);
+
+        struct stat st;
+        if (stat(fs, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth > 0) ok = bk_dir(c, fs, arc, depth - 1);
+        } else {
+            ok = bk_file(c, fs, arc);
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+static esp_err_t bk_run(httpd_req_t *req, const char *dir_fs, const char *arc_prefix,
+                        int depth, const char *fname)
+{
+    if (!storage_sd_present()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_sendstr(req, "no SD card");
+        return ESP_OK;
+    }
+    struct stat dst;
+    if (stat(dir_fs, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+        httpd_resp_set_status(req, "404 Not Found");
+        httpd_resp_sendstr(req, "nothing recorded in that folder");
+        return ESP_OK;
+    }
+    uint8_t *buf = heap_caps_malloc(BK_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_sendstr(req, "out of memory");
+        return ESP_OK;
+    }
+    char disp[96];
+    snprintf(disp, sizeof(disp), "attachment; filename=%s", fname);
+    httpd_resp_set_type(req, "application/x-tar");
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+
+    bk_ctx_t c = { .req = req, .buf = buf };
+    bool ok = bk_dir(&c, dir_fs, arc_prefix, depth);
+    if (ok) {
+        uint8_t end[2 * TAR_BLOCK];            /* end of archive: two zero blocks */
+        memset(end, 0, sizeof(end));
+        ok = bk_send(&c, end, sizeof(end));
+    }
+    free(buf);
+    if (!ok) return ESP_FAIL;                  /* no terminator: the client sees a truncated archive */
+    httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
+}
+
+/* GET /api/backup/logs — the whole log folder as a tar. */
+static esp_err_t h_backup_logs(httpd_req_t *req)
+{
+    return bk_run(req, STORAGE_MOUNT_POINT "/log", "log", 0, "birdbox-logs.tar");
+}
+
+/* GET /api/backup/captures?day=YYYY-MM-DD — one day's captures as a tar. The
+ * day is checked as a strict date before it becomes part of a path. */
+static esp_err_t h_backup_captures(httpd_req_t *req)
+{
+    char query[48] = {0}, day[16] = {0};
+    httpd_req_get_url_query_str(req, query, sizeof(query));
+    if (httpd_query_key_value(query, "day", day, sizeof(day)) == ESP_OK) url_decode(day);
+    if (!tar_day_ok(day)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, "day must be YYYY-MM-DD");
+        return ESP_OK;
+    }
+    char dir[64], arc[64], fname[48];
+    snprintf(dir,   sizeof(dir),   STORAGE_MOUNT_POINT "/captures/%s", day);
+    snprintf(arc,   sizeof(arc),   "captures/%s", day);
+    snprintf(fname, sizeof(fname), "birdbox-captures-%s.tar", day);
+    return bk_run(req, dir, arc, 1, fname);
+}
+
 /* GET /api/sdhealth — the SD self-test history (/log/sdhealth.csv) as a file
  * download, so the trend can be read without pulling the card (FSD §3.1). Only
  * reads the file; running the test stays operator-triggered. */
@@ -7767,6 +7922,8 @@ esp_err_t web_server_start(void)
         { .uri = "/api/debug/gpio", .method = HTTP_POST, .handler = h_debug_gpio },
         { .uri = "/api/sdtest",     .method = HTTP_POST, .handler = h_sdtest     },
         { .uri = "/api/sdhealth",   .method = HTTP_GET,  .handler = h_sdhealth   },
+        { .uri = "/api/backup/logs",     .method = HTTP_GET, .handler = h_backup_logs     },
+        { .uri = "/api/backup/captures", .method = HTTP_GET, .handler = h_backup_captures },
         { .uri = "/ota/upload",  .method = HTTP_POST, .handler = h_ota_upload },
         { .uri = "/ota/from-url", .method = HTTP_POST, .handler = h_ota_from_url },
         { .uri = "/ota/from-url", .method = HTTP_GET,  .handler = h_ota_from_url_status },
