@@ -1,6 +1,6 @@
 #pragma once
 
-#define FIRMWARE_VERSION    "1.5.50"
+#define FIRMWARE_VERSION    "1.5.51"
 /* Prototype tag: empty for release builds. Test builds set it so a unit shows
  * which experiment it runs (it is not part of the semver). */
 #define FIRMWARE_PROTO      ""

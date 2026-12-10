@@ -31,6 +31,7 @@ idf_component_register(
         "focus_core.c"       # manual-focus sharpness score, pure, unit-tested in test/host
         "thermal_core.c"     # chip temperature levels with hysteresis, pure, unit-tested (v3.85)
         "wifi_pick_core.c"   # boot order + switch decision for the two WiFi networks, pure, unit-tested (v3.87)
+        "tar_core.c"         # SD backup archive headers, pure, unit-tested in test/host
     INCLUDE_DIRS "."
     EMBED_TXTFILES
         "inat_roots.pem"   # pinned iNat root CAs (v2.64) — see inat.c
