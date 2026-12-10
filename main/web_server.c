@@ -1164,6 +1164,7 @@ ROT_OPTIONS
 "identified, and takes a second or two.</p>"
 "<div class='gbar'>"
 "<button class='act' style='margin:0' onclick='sdTest()'>&#128190; Run SD card test</button>"
+"<a class='act' style='margin:0' href='/api/sdhealth' download='sdhealth.csv'>&#128229; Download SD health log</a>"
 "<span class='sts' id='sdtSts' style='margin:0'></span></div>"
 "<div class='sts' id='sdtRes'></div>"
 "<h3 class='sh'>Factory reset</h3>"
@@ -7586,6 +7587,31 @@ static esp_err_t h_sdtest(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* GET /api/sdhealth — the SD self-test history (/log/sdhealth.csv) as a file
+ * download, so the trend can be read without pulling the card (FSD §3.1). Only
+ * reads the file; running the test stays operator-triggered. */
+static esp_err_t h_sdhealth(httpd_req_t *req)
+{
+    char  *buf = NULL;
+    size_t len = 0;
+    esp_err_t rc = storage_sd_health_read(&buf, &len);
+    if (rc != ESP_OK) {
+        if (rc == ESP_ERR_NOT_FOUND) {
+            httpd_resp_set_status(req, "404 Not Found");
+            httpd_resp_sendstr(req, "no SD self-test has been run yet");
+        } else {
+            httpd_resp_set_status(req, "503 Service Unavailable");
+            httpd_resp_sendstr(req, "no SD card");
+        }
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "text/csv");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=sdhealth.csv");
+    httpd_resp_send(req, buf, len);
+    free(buf);
+    return ESP_OK;
+}
+
 static esp_err_t h_debug_gpio(httpd_req_t *req)
 {
     char body[64] = {0};
@@ -7740,6 +7766,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/factory-reset", .method = HTTP_POST, .handler = h_factory_reset },
         { .uri = "/api/debug/gpio", .method = HTTP_POST, .handler = h_debug_gpio },
         { .uri = "/api/sdtest",     .method = HTTP_POST, .handler = h_sdtest     },
+        { .uri = "/api/sdhealth",   .method = HTTP_GET,  .handler = h_sdhealth   },
         { .uri = "/ota/upload",  .method = HTTP_POST, .handler = h_ota_upload },
         { .uri = "/ota/from-url", .method = HTTP_POST, .handler = h_ota_from_url },
         { .uri = "/ota/from-url", .method = HTTP_GET,  .handler = h_ota_from_url_status },
