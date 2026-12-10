@@ -44,6 +44,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_http_server.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -7599,6 +7600,10 @@ static esp_err_t h_sdtest(httpd_req_t *req)
  * are JPEGs already, so there is no compression step, and nothing is buffered
  * beyond one chunk: each file goes out as header, bytes, padding.
  *
+ * The transfer runs on its own task through an async request copy, so the HTTP
+ * server task is free for status and Debug requests during a long download.
+ * One backup runs at a time; a second request gets 409.
+ *
  * The SD writer lock is NOT held here. Holding it for a network transfer would
  * stall every capture and classification behind a slow client, so the archive
  * can be a moment out of step with a file being written: a file that shrinks
@@ -7679,48 +7684,109 @@ static bool bk_dir(bk_ctx_t *c, const char *dir_fs, const char *arc_prefix, int 
     return ok;
 }
 
-static esp_err_t bk_run(httpd_req_t *req, const char *dir_fs, const char *arc_prefix,
-                        int depth, const char *fname)
+/* One backup at a time. The semaphore is created by the first handler, and
+ * every handler runs on the server task, so that first use cannot race. */
+static SemaphoreHandle_t s_bk_sem;
+
+typedef struct {
+    httpd_req_t *ar;                 /* async copy: owns the socket until complete */
+    char  dir[64];
+    char  arc[64];
+    char  fname[48];
+    int   depth;
+} bk_job_t;
+
+/* The archive task. It runs outside the HTTP server task, so the server keeps
+ * answering status and Debug requests for the whole transfer. */
+static void bk_task(void *arg)
+{
+    bk_job_t *job = (bk_job_t *) arg;
+    httpd_req_t *ar = job->ar;
+    struct stat dst;
+
+    if (stat(job->dir, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+        httpd_resp_set_status(ar, "404 Not Found");
+        httpd_resp_sendstr(ar, "nothing recorded in that folder");
+    } else {
+        uint8_t *buf = heap_caps_malloc(BK_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!buf) {
+            httpd_resp_set_status(ar, "503 Service Unavailable");
+            httpd_resp_sendstr(ar, "out of memory");
+        } else {
+            char disp[96];
+            snprintf(disp, sizeof(disp), "attachment; filename=%s", job->fname);
+            httpd_resp_set_type(ar, "application/x-tar");
+            httpd_resp_set_hdr(ar, "Content-Disposition", disp);
+
+            bk_ctx_t c = { .req = ar, .buf = buf };
+            bool ok = bk_dir(&c, job->dir, job->arc, job->depth);
+            if (ok) {
+                uint8_t end[2 * TAR_BLOCK];      /* end of archive: two zero blocks */
+                memset(end, 0, sizeof(end));
+                ok = bk_send(&c, end, sizeof(end));
+            }
+            free(buf);
+            if (ok) {
+                httpd_resp_send_chunk(ar, NULL, 0);
+            } else {
+                /* Client gone or a send failed: drop the connection, so the client
+                 * sees a truncated archive rather than a complete-looking one. */
+                httpd_sess_trigger_close(ar->handle, httpd_req_to_sockfd(ar));
+            }
+        }
+    }
+    httpd_req_async_handler_complete(ar);
+    free(job);
+    xSemaphoreGive(s_bk_sem);
+    vTaskDelete(NULL);
+}
+
+/* Validates synchronously (so a refusal is a normal reply), then hands the
+ * transfer to bk_task through an async copy of the request. */
+static esp_err_t bk_start(httpd_req_t *req, const char *dir_fs, const char *arc_prefix,
+                          int depth, const char *fname)
 {
     if (!storage_sd_present()) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_sendstr(req, "no SD card");
         return ESP_OK;
     }
-    struct stat dst;
-    if (stat(dir_fs, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
-        httpd_resp_set_status(req, "404 Not Found");
-        httpd_resp_sendstr(req, "nothing recorded in that folder");
+    if (!s_bk_sem) {
+        s_bk_sem = xSemaphoreCreateBinary();
+        if (s_bk_sem) xSemaphoreGive(s_bk_sem);
+    }
+    if (!s_bk_sem || xSemaphoreTake(s_bk_sem, 0) != pdTRUE) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_sendstr(req, "a backup is already running");
         return ESP_OK;
     }
-    uint8_t *buf = heap_caps_malloc(BK_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
+    bk_job_t *job = calloc(1, sizeof(*job));
+    if (!job || httpd_req_async_handler_begin(req, &job->ar) != ESP_OK) {
+        free(job);
+        xSemaphoreGive(s_bk_sem);
         httpd_resp_set_status(req, "503 Service Unavailable");
-        httpd_resp_sendstr(req, "out of memory");
+        httpd_resp_sendstr(req, "cannot start backup");
         return ESP_OK;
     }
-    char disp[96];
-    snprintf(disp, sizeof(disp), "attachment; filename=%s", fname);
-    httpd_resp_set_type(req, "application/x-tar");
-    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+    snprintf(job->dir,   sizeof(job->dir),   "%s", dir_fs);
+    snprintf(job->arc,   sizeof(job->arc),   "%s", arc_prefix);
+    snprintf(job->fname, sizeof(job->fname), "%s", fname);
+    job->depth = depth;
 
-    bk_ctx_t c = { .req = req, .buf = buf };
-    bool ok = bk_dir(&c, dir_fs, arc_prefix, depth);
-    if (ok) {
-        uint8_t end[2 * TAR_BLOCK];            /* end of archive: two zero blocks */
-        memset(end, 0, sizeof(end));
-        ok = bk_send(&c, end, sizeof(end));
+    if (xTaskCreate(bk_task, "bk_tar", 6144, job, 4, NULL) != pdPASS) {
+        httpd_resp_set_status(job->ar, "503 Service Unavailable");
+        httpd_resp_sendstr(job->ar, "cannot start backup");
+        httpd_req_async_handler_complete(job->ar);
+        free(job);
+        xSemaphoreGive(s_bk_sem);
     }
-    free(buf);
-    if (!ok) return ESP_FAIL;                  /* no terminator: the client sees a truncated archive */
-    httpd_resp_send_chunk(req, NULL, 0);
     return ESP_OK;
 }
 
 /* GET /api/backup/logs — the whole log folder as a tar. */
 static esp_err_t h_backup_logs(httpd_req_t *req)
 {
-    return bk_run(req, STORAGE_MOUNT_POINT "/log", "log", 0, "birdbox-logs.tar");
+    return bk_start(req, STORAGE_MOUNT_POINT "/log", "log", 0, "birdbox-logs.tar");
 }
 
 /* GET /api/backup/captures?day=YYYY-MM-DD — one day's captures as a tar. The
@@ -7739,7 +7805,7 @@ static esp_err_t h_backup_captures(httpd_req_t *req)
     snprintf(dir,   sizeof(dir),   STORAGE_MOUNT_POINT "/captures/%s", day);
     snprintf(arc,   sizeof(arc),   "captures/%s", day);
     snprintf(fname, sizeof(fname), "birdbox-captures-%s.tar", day);
-    return bk_run(req, dir, arc, 1, fname);
+    return bk_start(req, dir, arc, 1, fname);
 }
 
 /* GET /api/sdhealth — the SD self-test history (/log/sdhealth.csv) as a file
