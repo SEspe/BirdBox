@@ -42,9 +42,9 @@ version, the IP address and whether an SD card is present (`sdPresent`).
 > network. The web page has no login, so keep the box on your home network and
 > do not forward its port to the internet.
 
-## 3. The SD card
+## 3. The SD card for images
 
-The SD card for images is already fitted in the camera unit.
+Already fitted in the camera unit.
 
 ## 4. Place the camera
 
