@@ -25,7 +25,6 @@ Connect the power supply. The box starts its own WiFi network the first time.
    **Write this address down.** You need it in step 4.
 
    ![The BirdBox WiFi setup page](images/wifi-setup.png)
-   ![The dialog showing the address the box received](images/ip-address-dialog.png)
 4. Press **Reboot now**. The box restarts and joins your home network. Then
    reconnect your phone to your home WiFi, not to `BirdBox-Config`.
    If you do not press it, the box restarts by itself after the page stops
