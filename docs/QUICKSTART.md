@@ -107,12 +107,12 @@ needs a logged-in account.
 **Put the login in BirdBox:**
 
 1. Open the box's web page and go to **Settings**.
-2. Enter your iNaturalist username and password, then save.
-   In the same section, tick **Identify new birds with iNaturalist first**.
-   It is off by default. When it is on, iNaturalist identifies each new visit
-   first, and this is the mode the box is meant to run in. When it is off and
-   no cloud provider is set, new visits stay unidentified.
-3. The box stores the login on the device and renews its access token by
+2. Enter your iNaturalist username and password.
+3. Tick **Identify new birds with iNaturalist first**. It is off by default. When
+   it is on, iNaturalist identifies each new visit first, and this is the mode
+   the box is meant to run in. When it is off and no cloud provider is set, new
+   visits stay unidentified.
+4. Save. The box stores the login on the device and renews its access token by
    itself, so you do not paste anything daily.
 
 > **Security note:** the password is stored on the device unencrypted. Anyone
