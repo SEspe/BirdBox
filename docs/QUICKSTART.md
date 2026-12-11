@@ -44,9 +44,14 @@ version, the IP address and whether an SD card is present (`sdPresent`).
 
 ## 3. Insert the SD card
 
-Use a microSD card formatted as **FAT32**. Photos and statistics are kept on the
-card, so the box can run without one, but it cannot save anything. Insert the
-card before you power the box on. Check `sdPresent` in `/api/status`.
+The microSD card is included in the box. Photos and statistics are kept on it,
+and the box cannot save anything without it.
+
+1. If the box is already powered, unplug it first. Do not insert or remove the
+   card while the box is on.
+2. Push the card into the microSD slot until it clicks.
+3. Power the box on, then check `sdPresent` in `/api/status`. It should read
+   `true`.
 
 ## 4. Place the camera
 
@@ -135,7 +140,7 @@ header when one exists.
 | `birdbox.local` does not open | Use the IP address from your router instead. |
 | Live view is black | Check the camera cable and the power supply. Try a full power cycle. |
 | Live says *Night mode* | Normal in the dark. It returns in daylight. |
-| No photos are saved | Check the microSD card is inserted and formatted FAT32 (`sdPresent`). |
+| No photos are saved | Check the microSD card is seated in its slot (`sdPresent` should be `true`). |
 | Photos are filed under a 1970 date | The box has no internet time. Check its network connection (`clockSrc`). |
 | Visits are not identified | Check the iNaturalist login in Settings, then **Debug** for the reason. |
 
