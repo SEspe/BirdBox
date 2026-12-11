@@ -55,6 +55,11 @@ The box can only identify what the camera sees, so placement matters most.
   it is smaller. Pick the one that matches where the birds will land.
 - **Angle:** face the perch, slightly downward. Birds in the lower part of the
   frame are usually easiest to identify.
+- **Image orientation:** if the picture is upside down, turned sideways or
+  reversed (text or a perch on the wrong side), correct it on **Live** with the
+  **Rotation** menu and the **Mirror** boxes (horizontal ↔ and vertical ↕) until
+  it looks like the real scene. The rotation is also in **Settings**. Set them
+  once after mounting, then check the photos in **Gallery** match the scene.
 - **Light:** keep the sun behind the camera. Direct sun into the lens washes the
   image out, and the frame changes a lot between morning and evening.
 - **Background:** keep moving leaves and branches out of the frame where you
