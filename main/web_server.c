@@ -1421,6 +1421,10 @@ ROT_OPTIONS
 "if(!g_nbBound){var gg=$g('grid');if(gg){gg.addEventListener('dblclick',nbDbl);g_nbBound=true;}}}"
 "if(id==='statsp')loadStats();"
 "if(id==='setp')stLoad();"
+"if(id==='maintp')mtLoad();"
+"if(id==='dbgp')loadDebug();"
+"if(id==='wifip'){ipLoad();wfCfg();}"
+"if(id==='otap')ghLoad();}"
 "function eraseCard(){var t=prompt('This deletes EVERY photo and ALL statistics on this SD card, and cannot be undone.\\n\\nType ERASE to continue.');"
 "if(t!=='ERASE'){if(t!==null)alert('Not erased: you must type ERASE exactly.');return;}"
 "if(!confirm('Last check: erase all photos and statistics now?'))return;"
@@ -1440,10 +1444,6 @@ ROT_OPTIONS
 "r.innerHTML='write <b>'+w+' MB/s</b> ('+j.writeMs+' ms) &middot; read <b>'+rd"
 "+' MB/s</b> ('+j.readMs+' ms) &middot; '+ok;"
 "}).catch(e=>{b.textContent='';r.textContent='request failed: '+e;});}"
-"if(id==='maintp')mtLoad();"
-"if(id==='dbgp')loadDebug();"
-"if(id==='wifip'){ipLoad();wfCfg();}"
-"if(id==='otap')ghLoad();}"
 /* ── iNaturalist reference photo for the identified species (v2.92) ────────
  * The BROWSER asks iNaturalist directly and the img loads from iNat's own CDN.
  * api.inaturalist.org answers with Access-Control-Allow-Origin colon star, so
