@@ -123,9 +123,10 @@ not identified, **Debug** gives the reason.
 
 ## 7. Check the clock and the rest of Settings
 
-- **Clock.** The box gets the time from the internet (NTP). Without internet
-  access its clock stays at 1970 and photos are not filed under a date. Check
-  `clockSrc` in `/api/status` reads `ntp`.
+- **Clock.** Open **Live** and look at the status line under the picture. It shows
+  the time and, in brackets, where it came from. When it reads `(ntp)` the clock
+  is set from the internet. Without internet access the time stays wrong and
+  photos are not filed under the right date.
 - **Timezone.** The default is Central European time (Norway). Captures are
   named in local time.
 - **Motion sensitivity.** Start at the default and adjust it after you have
