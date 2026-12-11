@@ -42,16 +42,12 @@ version, the IP address and whether an SD card is present (`sdPresent`).
 > network. The web page has no login, so keep the box on your home network and
 > do not forward its port to the internet.
 
-## 3. Insert the SD card
+## 3. Check the SD card
 
-The microSD card is included in the box. Photos and statistics are kept on it,
-and the box cannot save anything without it.
-
-1. If the box is already powered, unplug it first. Do not insert or remove the
-   card while the box is on.
-2. Push the card into the microSD slot until it clicks.
-3. Power the box on, then check `sdPresent` in `/api/status`. It should read
-   `true`.
+The microSD card is already fitted in the camera unit, and the box cannot save
+anything without it. Check `sdPresent` in `/api/status` reads `true`. If it
+reads `false`, power the box off, check that the card is pushed fully into its
+slot, and power on again.
 
 ## 4. Place the camera
 
