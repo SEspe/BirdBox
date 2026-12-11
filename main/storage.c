@@ -1224,6 +1224,91 @@ esp_err_t storage_relabel_batch(const char *date, const char *const *files,
     return ESP_OK;
 }
 
+/* Log files the erase removes: the visit logs (monthly or daily, the .bak
+ * copies and visits-no-date.csv all share the prefix) and the per-frame ROI
+ * logs. The SD self-test history is kept on purpose. */
+static bool erase_log_name(const char *n)
+{
+    if (strcmp(n, "sdhealth.csv") == 0) return false;
+    return strncmp(n, "visits-", 7) == 0 || strncmp(n, "frameroi-", 9) == 0;
+}
+
+static void erase_count_cb(const char *name, void *ctx)
+{
+    (void) name;
+    (*(int *) ctx)++;
+}
+
+int storage_erase_photos_and_stats(void)
+{
+    if (!s_sd_present) return -1;
+
+    storage_write_lock();
+    int photos = 0;
+
+    /* Days are removed one at a time, rescanning /captures each time: removing
+     * entries while a directory is being read is not reliable on FAT. A day
+     * that refuses to go stops the loop rather than spinning on it. */
+    for (int guard = 0; guard < 4096; guard++) {
+        char day[16] = "";
+        DIR *cd = opendir(STORAGE_MOUNT_POINT "/captures");
+        if (!cd) break;
+        struct dirent *e;
+        while ((e = readdir(cd)) != NULL) {
+            if (e->d_name[0] != '.' && strlen(e->d_name) < sizeof(day)) {
+                strlcpy(day, e->d_name, sizeof(day));
+                break;
+            }
+        }
+        closedir(cd);
+        if (!day[0]) break;
+
+        int in_day = 0;
+        storage_capture_foreach(day, erase_count_cb, &in_day);
+        photos += in_day;
+        storage_capture_remove_day(day);
+
+        char dir[64];
+        snprintf(dir, sizeof(dir), STORAGE_MOUNT_POINT "/captures/%.16s", day);
+        struct stat st;
+        if (stat(dir, &st) == 0) {
+            ESP_LOGW(TAG, "erase: could not remove %s, stopping", dir);
+            break;
+        }
+    }
+
+    /* Statistics: the visit logs and their ROI companions. */
+    for (int guard = 0; guard < 4096; guard++) {
+        char name[64] = "";
+        DIR *ld = opendir(STORAGE_MOUNT_POINT "/log");
+        if (!ld) break;
+        struct dirent *e;
+        while ((e = readdir(ld)) != NULL) {
+            if (erase_log_name(e->d_name)) {
+                strlcpy(name, e->d_name, sizeof(name));
+                break;
+            }
+        }
+        closedir(ld);
+        if (!name[0]) break;
+
+        char path[112];
+        snprintf(path, sizeof(path), STORAGE_MOUNT_POINT "/log/%s", name);
+        if (unlink(path) != 0) {
+            ESP_LOGW(TAG, "erase: could not remove %s, stopping", path);
+            break;
+        }
+    }
+
+    /* Every cached statistic is built from these files: drop them all. */
+    storage_visit_log_bump();
+    storage_capture_counts_invalidate(NULL);
+    storage_write_unlock();
+
+    ESP_LOGW(TAG, "erase: %d photo(s) and the statistics logs removed", photos);
+    return photos;
+}
+
 /* ── SD self-test (FSD §3.1, v3.42) ──────────────────────────────────────────
  * See storage.h for why this exists and why it is manual rather than periodic. */
 #define SDT_BYTES   (1024u * 1024u)   /* 1 MB: ~0.5 s each way at ~2 MB/s      */

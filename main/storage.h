@@ -176,6 +176,15 @@ int storage_capture_foreach(const char *day,
 /* Remove a whole day: every bucket, every file, then the folders. */
 void storage_capture_remove_day(const char *day);
 
+/* Erase every photo and every statistics file on the card (FSD §7, v3.105):
+ * all of /captures, the visit logs (visits-*, including .bak copies and
+ * visits-no-date.csv) and the per-frame ROI logs (frameroi-*). Keeps
+ * /log/sdhealth.csv, the SD self-test history. Holds the single-writer lock
+ * for its duration and drops every cached statistic. Returns the number of
+ * photos removed, or -1 when no card is mounted. The caller must refuse while
+ * a capture or classification is in flight. */
+int storage_erase_photos_and_stats(void);
+
 /* How many captures `day` holds, from a cache (v3.45). Counting means reading
  * every directory entry of the day — ~9 s for a card's worth of days — so the
  * answer is kept and maintained in place: a save adds one, an unlink takes one

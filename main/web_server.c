@@ -1154,6 +1154,13 @@ ROT_OPTIONS
 "<p class='sts'><b>Delete all photos</b> removes every image for the day but leaves "
 "the statistics/visit log intact. <b>Wipe day</b> also removes that day&#8217;s rows "
 "from the statistics/visit log. To clear all statistics, use the Stats tab.</p>"
+"<h3 class='sh'>Erase the card</h3>"
+"<p class='sts'><b>Erase all photos and statistics</b> deletes every photo on the card and every "
+"statistics log: the visit logs and the per-frame ROI logs. The SD self-test history and your "
+"settings are kept. It cannot be undone, so you will be asked to type ERASE.</p>"
+"<div class='gbar'>"
+"<button class='act' style='margin:0;background:#9e3030' onclick='eraseCard()'>&#9888; Erase all photos and statistics</button>"
+"<span class='sts' id='eraseSts' style='margin:0'></span></div>"
 "<h3 class='sh'>SD card test</h3>"
 "<p class='sts'>Writes 1 MB to the card, reads it back and checks every byte, then "
 "deletes it. Reports speed in each direction &mdash; a figure that does <b>not</b> "
@@ -1414,6 +1421,13 @@ ROT_OPTIONS
 "if(!g_nbBound){var gg=$g('grid');if(gg){gg.addEventListener('dblclick',nbDbl);g_nbBound=true;}}}"
 "if(id==='statsp')loadStats();"
 "if(id==='setp')stLoad();"
+"function eraseCard(){var t=prompt('This deletes EVERY photo and ALL statistics on this SD card, and cannot be undone.\\n\\nType ERASE to continue.');"
+"if(t!=='ERASE'){if(t!==null)alert('Not erased: you must type ERASE exactly.');return;}"
+"if(!confirm('Last check: erase all photos and statistics now?'))return;"
+"var b=$g('eraseSts');b.textContent='erasing...';"
+"fetch('/api/erase',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'confirm=ERASE'}).then(x=>x.json()).then(j=>{"
+"b.textContent=j.ok?'erased '+j.photos+' photos; statistics cleared':'not erased: '+j.err;"
+"if(j.ok&&typeof loadDays==='function')loadDays();}).catch(e=>{b.textContent='request failed: '+e;});}"
 "function bkDayGo(){var v=$g('bkDayIn').value;if(v)location.href='/api/backup/captures?day='+encodeURIComponent(v);}"
 "function sdTest(){var b=$g('sdtSts'),r=$g('sdtRes');"
 "b.textContent='running…';r.textContent='';"
@@ -7808,6 +7822,59 @@ static esp_err_t h_backup_captures(httpd_req_t *req)
     return bk_start(req, dir, arc, 1, fname);
 }
 
+/* POST /api/erase — erase every photo and every statistic on the card (FSD §7,
+ * v3.105). Guarded three ways: the body must carry confirm=ERASE exactly; it is
+ * refused while an event is being saved or identified; and it is refused while
+ * a backup download is running, which holds the same slot the erase takes. */
+static esp_err_t h_erase(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    char body[64] = {0};
+    int  len = MIN(req->content_len, (int) sizeof(body) - 1);
+    if (len > 0) httpd_req_recv(req, body, len);
+
+    char conf[16] = {0};
+    form_field(body, "confirm=", conf, sizeof(conf));
+    if (strcmp(conf, "ERASE") != 0) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"type ERASE to confirm\"}");
+        return ESP_OK;
+    }
+    if (!storage_sd_present()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"no SD card\"}");
+        return ESP_OK;
+    }
+    if (motion_active() || classify_busy()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_sendstr(req,
+            "{\"ok\":false,\"err\":\"busy saving or identifying an event - try again in a moment\"}");
+        return ESP_OK;
+    }
+    bool held = false;
+    if (s_bk_sem) {
+        if (xSemaphoreTake(s_bk_sem, 0) != pdTRUE) {
+            httpd_resp_set_status(req, "409 Conflict");
+            httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"a backup is running - try again after it ends\"}");
+            return ESP_OK;
+        }
+        held = true;
+    }
+
+    int photos = storage_erase_photos_and_stats();
+
+    if (held) xSemaphoreGive(s_bk_sem);
+    if (photos < 0) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"no SD card\"}");
+        return ESP_OK;
+    }
+    char resp[72];
+    snprintf(resp, sizeof(resp), "{\"ok\":true,\"photos\":%d}", photos);
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+}
+
 /* GET /api/sdhealth — the SD self-test history (/log/sdhealth.csv) as a file
  * download, so the trend can be read without pulling the card (FSD §3.1). Only
  * reads the file; running the test stays operator-triggered. */
@@ -7990,6 +8057,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/sdhealth",   .method = HTTP_GET,  .handler = h_sdhealth   },
         { .uri = "/api/backup/logs",     .method = HTTP_GET, .handler = h_backup_logs     },
         { .uri = "/api/backup/captures", .method = HTTP_GET, .handler = h_backup_captures },
+        { .uri = "/api/erase",           .method = HTTP_POST, .handler = h_erase          },
         { .uri = "/ota/upload",  .method = HTTP_POST, .handler = h_ota_upload },
         { .uri = "/ota/from-url", .method = HTTP_POST, .handler = h_ota_from_url },
         { .uri = "/ota/from-url", .method = HTTP_GET,  .handler = h_ota_from_url_status },
