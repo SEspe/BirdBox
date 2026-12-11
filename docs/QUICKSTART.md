@@ -112,8 +112,7 @@ needs a logged-in account.
    it is on, iNaturalist identifies each new visit first, and this is the mode
    the box is meant to run in. When it is off and no cloud provider is set, new
    visits stay unidentified.
-4. Save. The box stores the login on the device and renews its access token by
-   itself, so you do not paste anything daily.
+4. Press **Save**.
 
 > **Security note:** the password is stored on the device unencrypted. Anyone
 > who can read the board's flash memory can recover it. Use a password you are
