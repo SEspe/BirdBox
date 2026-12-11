@@ -73,11 +73,27 @@ The box can only identify what the camera sees, so placement matters most.
 3. After a visit, open **Gallery**. The photo should show the bird clearly
    enough to name it.
 
-Leave the detection zone and the sensitivity alone until you have seen a few
-days of visits. Those choices are yours; the [user guide](USER-GUIDE.md)
+Leave the sensitivity alone until you have seen a few days of visits. Those choices are yours; the [user guide](USER-GUIDE.md)
 explains what each one does.
 
-## 5. Create an iNaturalist account
+## 5. Set the detection zone
+
+The detection zone is the part of the picture the box watches for birds. The
+rest is ignored, so you can leave out moving leaves, the sky or a neighbour's
+feeder.
+
+1. Open **Live** and press **Edit detection zone**.
+2. The picture is divided into an 8 × 8 grid. A green cell is watched; a grey
+   cell is ignored. Press a cell to switch it.
+3. Use **All on** and **All off** to start from a clean state, then switch the
+   cells you need.
+4. Press **Save zone**. To leave without saving, press **Cancel**.
+
+Keep the perch and the landing area watched, and turn off the cells that show
+only moving branches or sky. Make the change once the camera is mounted, and
+check it on **Live** while a bird is on the perch.
+
+## 6. Create an iNaturalist account
 
 BirdBox sends its photos to iNaturalist's online identification service, which
 needs a logged-in account.
@@ -102,7 +118,7 @@ needs a logged-in account.
 After a visit, check the species on **Live** or in **Gallery**. If a visit is
 not identified, **Debug** gives the reason.
 
-## 6. Check the clock and the rest of Settings
+## 7. Check the clock and the rest of Settings
 
 - **Clock.** The box gets the time from the internet (NTP). Without internet
   access its clock stays at 1970 and photos are not filed under a date. Check
@@ -116,7 +132,7 @@ not identified, **Debug** gives the reason.
 - **SD retention cap** (default 80 %). When the card is this full, the oldest
   photos are deleted to make room.
 
-## 7. Updates
+## 8. Updates
 
 The box checks GitHub once a day for a newer release and shows a note in the
 header when one exists.
