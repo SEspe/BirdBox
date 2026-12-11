@@ -108,6 +108,11 @@ before drawing a conclusion from a number.
 
 ## WiFi
 
+On first setup, the box shows this page on its own network (`BirdBox-Config`).
+
+![The first-time WiFi setup page](images/wifi-setup.png)
+
+
 - The two saved networks and the one the box is using.
 - **Radio transmit power.** Lower steps reduce the Wi-Fi power draw, which helps
   a supply that sags. Full is the default.
