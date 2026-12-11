@@ -15,11 +15,26 @@ Connect the power supply. The box starts its own WiFi network the first time.
 1. On a phone or laptop, join the WiFi network **`BirdBox-Config`** with the
    password **`birdbox1234`**.
 2. A setup page should open. If it does not, browse to **`http://192.168.4.1/`**.
-3. On the setup page, pick your home WiFi, enter its password, and save.
-   The box restarts and joins your home network.
-4. Find the box's address. Try **`http://birdbox.local/`** first. If that does
-   not open (some Android phones do not resolve `.local`), look up the box's IP
-   in your router's list of connected devices and browse to `http://<that-ip>/`.
+3. On the setup page, press **Scan Networks**, tap your home WiFi (or type its
+   name as the SSID), enter its password, and press **Connect & Save**.
+   Leave **Automatic (DHCP)** selected unless you want the box to keep one fixed
+   address; then choose **Static IP** and enter the address details.
+   The page then shows **Connected!** and **Your BirdBox is at
+   `http://<ip>`**, for example `http://192.168.10.218`. The dialog shows the IP
+   address the box received from your router.
+   **Write this address down.** You need it in step 4.
+
+   *(Screenshot to be added: `docs/images/wifi-setup.png`.)*
+   *(Screenshot to be added: `docs/images/ip-address-dialog.png`.)*
+4. Press **Reboot now**. The box restarts and joins your home network. Then
+   reconnect your phone to your home WiFi, not to `BirdBox-Config`.
+   If you do not press it, the box restarts by itself after the page stops
+   checking in for 10 minutes.
+5. Open the address you wrote down in step 3 (for example
+   `http://192.168.10.218/`). If it does not open, try
+   **`http://birdbox.local/`** instead. Some Android phones do not resolve
+   `.local`; in that case, look up the box's IP in your router's list of
+   connected devices.
 
 Check the box answers at `http://<ip>/api/status`. It reports the firmware
 version, the IP address and whether an SD card is present (`sdPresent`).
